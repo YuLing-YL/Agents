@@ -32,13 +32,21 @@ export const DAEMON_BASE_URL =
   import.meta.env.VITE_DAEMON_URL || 'http://127.0.0.1:4789';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${DAEMON_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      ...(init?.headers || {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${DAEMON_BASE_URL}${path}`, {
+      ...init,
+      headers: {
+        ...(init?.body ? { 'content-type': 'application/json' } : {}),
+        ...(init?.headers || {}),
+      },
+    });
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `无法连接本地后台服务（${DAEMON_BASE_URL}），请确认 Daemon 已启动或在终端重新运行 pnpm dev。(${raw})`,
+    );
+  }
   if (!res.ok) {
     let errMsg = `HTTP ${res.status}`;
     try {

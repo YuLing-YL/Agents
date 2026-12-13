@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import type { HealthResponse, ProviderType } from '@weagent/shared';
+import type { AdapterHealth, HealthResponse, ProviderType } from '@weagent/shared';
 import type { DaemonContext } from '../context.js';
+
+const HEALTH_CACHE_TTL_MS = 60_000;
 
 const VALID_PROVIDERS = new Set<string>([
   'antigravity',
@@ -18,20 +20,50 @@ export async function registerHealthRoutes(
   app: FastifyInstance,
   ctx: DaemonContext,
 ): Promise<void> {
+  let cachedProviders: AdapterHealth[] = [];
+  let cachedProvidersAt = 0;
+  let refreshingPromise: Promise<AdapterHealth[]> | null = null;
+
+  const refreshProvidersHealth = (): Promise<AdapterHealth[]> => {
+    if (refreshingPromise) return refreshingPromise;
+    refreshingPromise = ctx.adapters
+      .listHealth()
+      .then((list) => {
+        cachedProviders = list;
+        cachedProvidersAt = Date.now();
+        return list;
+      })
+      .catch(() => cachedProviders)
+      .finally(() => {
+        refreshingPromise = null;
+      });
+    return refreshingPromise;
+  };
+
   app.get('/api/health', async (): Promise<HealthResponse> => {
-    const providers = await ctx.adapters.listHealth();
+    if (
+      cachedProviders.length === 0 ||
+      Date.now() - cachedProvidersAt > HEALTH_CACHE_TTL_MS
+    ) {
+      void refreshProvidersHealth();
+    }
     return {
       ok: true,
       version: '0.1.0',
       dataDir: ctx.dataDir,
       uptimeSeconds: Math.floor((Date.now() - ctx.startedAt) / 1000),
       activeRuns: ctx.orchestrator.getActiveRunCount(),
-      providers,
+      providers: cachedProviders,
     };
   });
 
   app.get('/api/providers/health', async () => {
-    return { providers: await ctx.adapters.listHealth() };
+    const providers =
+      cachedProviders.length > 0 &&
+      Date.now() - cachedProvidersAt <= HEALTH_CACHE_TTL_MS
+        ? cachedProviders
+        : await refreshProvidersHealth();
+    return { providers };
   });
 
   app.get('/api/providers/antigravity/models', async () => {

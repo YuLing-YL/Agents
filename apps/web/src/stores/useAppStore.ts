@@ -181,37 +181,43 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   bootstrap: async () => {
     try {
-      const [health, projRes, agentRes, chatRes, pluginRes, modelsRes, discRes] =
-        await Promise.all([
-          api.health(),
-          api.listProjects(),
-          api.listAgents(),
-          api.listChats(),
-          api.listPlugins(),
-          api.listAntigravityModels(),
-          api.discoverLocalAi().catch(() => ({ scannedAt: Date.now(), items: [] })),
-        ]);
+      const [health, projRes, agentRes, chatRes, pluginRes] = await Promise.all([
+        api.health(),
+        api.listProjects(),
+        api.listAgents(),
+        api.listChats(),
+        api.listPlugins(),
+      ]);
       syncDesktopBadge(chatRes.chats);
-      set((s) => ({
+      set({
+        daemonConnected: true,
         health,
         projects: projRes.projects,
         agents: agentRes.agents,
         chats: chatRes.chats,
         plugins: pluginRes.plugins,
-        agyModels: modelsRes.models,
-        discoveredSoftware: discRes.items,
-        modelsByProvider: {
-          ...s.modelsByProvider,
-          antigravity: modelsRes.models,
-        },
-      }));
+      });
 
       const currentActive = get().activeChatId;
       const targetChat =
         chatRes.chats.find((c) => c.id === currentActive) || chatRes.chats[0];
       if (targetChat) {
-        await get().selectChat(targetChat.id);
+        void get().selectChat(targetChat.id);
       }
+
+      void Promise.all([
+        api.listAntigravityModels().catch(() => ({ models: [] })),
+        api.discoverLocalAi().catch(() => ({ scannedAt: Date.now(), items: [] })),
+      ]).then(([modelsRes, discRes]) => {
+        set((s) => ({
+          agyModels: modelsRes.models,
+          discoveredSoftware: discRes.items,
+          modelsByProvider: {
+            ...s.modelsByProvider,
+            antigravity: modelsRes.models,
+          },
+        }));
+      });
     } catch {
       // Daemon might still be starting
     }

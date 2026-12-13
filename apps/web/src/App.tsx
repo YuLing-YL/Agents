@@ -11,8 +11,15 @@ import { connectDaemonWs } from './lib/ws';
 import { useAppStore } from './stores/useAppStore';
 
 export function App() {
-  const { activeNav, toasts, dismissToast, handleWsEvent, setDaemonConnected } =
-    useAppStore();
+  const {
+    activeNav,
+    daemonConnected,
+    toasts,
+    dismissToast,
+    bootstrap,
+    handleWsEvent,
+    setDaemonConnected,
+  } = useAppStore();
 
   useEffect(() => {
     const disconnect = connectDaemonWs(
@@ -23,19 +30,37 @@ export function App() {
   }, [handleWsEvent, setDaemonConnected]);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden">
-      <NavRail />
-
-      {activeNav === 'chats' && (
-        <>
-          <ChatList />
-          <ChatView />
-          <RightPanel />
-        </>
+    <div className="flex h-screen w-screen flex-col overflow-hidden">
+      {!daemonConnected && (
+        <div className="flex shrink-0 items-center justify-between border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-600">
+          <span>
+            本地 Daemon 服务（127.0.0.1:4789）未连接，正在自动重连... 若持续失败请在终端重启{' '}
+            <code>pnpm dev</code>
+          </span>
+          <button
+            type="button"
+            onClick={() => void bootstrap()}
+            className="rounded border border-red-500/40 px-2.5 py-0.5 text-[11px] font-medium hover:bg-red-500/10 cursor-pointer"
+          >
+            重试连接
+          </button>
+        </div>
       )}
-      {activeNav === 'contacts' && <ContactsView />}
-      {activeNav === 'plugins' && <PluginsView />}
-      {activeNav === 'projects' && <ProjectsView />}
+
+      <div className="flex flex-1 min-h-0 w-full overflow-hidden">
+        <NavRail />
+
+        {activeNav === 'chats' && (
+          <>
+            <ChatList />
+            <ChatView />
+            <RightPanel />
+          </>
+        )}
+        {activeNav === 'contacts' && <ContactsView />}
+        {activeNav === 'plugins' && <PluginsView />}
+        {activeNav === 'projects' && <ProjectsView />}
+      </div>
 
       <LocalAiDiscoveryModal />
 
