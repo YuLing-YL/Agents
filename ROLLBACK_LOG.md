@@ -50,6 +50,7 @@
 | `rb-008` | `726e57a` (`726e57a43b7ff9ab9f24de54a5c14684c0a957d0`) | 2026-12-13 05:28:53 -0800 | Phase 2A：内置 `agent-hub-mcp` Hub 服务、`HandoffGate` 结构化交接审批卡、Claude/Codex 按会话 MCP 注入、群聊顶部急停与 `maxHops` 设置 | 已推送至 `origin` |
 | `rb-009` | `f90dc76` (`f90dc7691a3370812b293415895fd4ef2906e612`) | 2026-12-13 05:37:00 -0800 | Phase 2B：内置 MCP 审批代理网关（`always_ask` 全覆盖）、Pure Chat 原生 MCP Function Calling 闭环、多客户端本机插件与 Skills 一键只读导入 | 已推送至 `origin` |
 | `rb-010` | `9c08d68` (`9c08d6894b67201fb093ce26cc40930f2bb8f2f5`) | 2026-12-13 05:46:53 -0800 | Agent 按需自主挂载 Skill/MCP 插件（与手动预设并行）+ 通讯录 System Prompt 默认关闭与职业卡片预设 | 已推送至 `origin` |
+| `rb-011` | `603e47f` (`603e47f84c1e6faaadffdaa161061670712b2a97`) | 2026-12-13 05:56:07 -0800 | 稳定性加固 + 体验打磨 + 路线图更新：审批超时自动释放写锁、MCP 45 秒提醒与本会话放行、MCP 连接池与目录去重、进程树清理测试及 Phase 3 规划更新 | 已推送至 `origin` |
 
 ---
 
@@ -254,3 +255,27 @@
      - 新建联系人（含本机发现导入草稿）默认关闭「附加职业人设（System Prompt）」，保持模型原生行为。
      - 手动开启后提供 6 个职业预设卡片（代码工程师、架构与代码审查、产品经理、测试与 QA 工程师、数据与研究分析、技术文档专家），选中即自动填充内置提示词，并附带可折叠的「查看 / 自定义提示词（可选）」高级编辑器；数据库持久化 `allowSelfMountPlugins` 与 `rolePresetId`。
      - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含新增 [self-mount-and-role-presets.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/self-mount-and-role-presets.test.ts) 与 `@weagent/mcp-hub` 自主挂载单测）。
+
+---
+
+### `rb-011` — `603e47f` (2026-12-13 05:56:07 -0800)
+
+- **完整 Commit Hash**: `603e47f84c1e6faaadffdaa161061670712b2a97`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-011` 或 `git checkout 603e47f`
+  - 回退：`git reset --hard rb-011` 或 `git reset --hard 603e47f`
+- **提交范围**: 17 个文件修改/新增（`PROJECT_PLAN.md`, `packages/shared`, `packages/mcp-hub`, `packages/orchestrator`, `packages/adapters`, `apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **审批超时自愈与 MCP 会话级放行（`approval-gate.ts`, `router.ts`, `approvals.routes.ts`, `models.ts`, `protocol.ts`）**：
+     - `ApprovalGate` 新增可配置超时（`WEAGENT_APPROVAL_TIMEOUT_MS`，默认 10 分钟），超时自动按拒绝中止挂起、将卡片置为 `aborted`、发布系统提示消息并释放项目写锁防止阻塞后续队列。
+     - 审批卡新增 `approved_for_session` 决策路径，放行后同一聊天会话内该 MCP 插件后续调用免重复弹窗（不篡改通讯录全局绑定）。
+  2. **MCP 连接池复用、目录去重与进程组清理（`packages/mcp-hub/src/client-pool.ts`, `upstream-client.ts`, `proxy.ts`, `openai-adapter.ts`, `router.ts`, `server.ts`）**：
+     - 抽取 `McpClientPool`（默认 5 分钟空闲自动回收），供 `McpProxyManager`、Pure Chat `OpenAICompatAdapter` 及同回合 `call_mounted_mcp_tool` 复用持久 HTTP/Stdio 会话，并在 `McpUpstreamClient` 中启用 `detached` 进程组杀树；Daemon 关闭时统一调用 `orchestrator.dispose()`。
+     - 对已绑定 `externalSessionId` 的有状态 CLI 会话，按未挂载插件目录签名去重，仅在首次或目录变更时重新注入 `<available_plugins_catalog>`。
+     - 在 [adapters.test.ts](file:///Users/yuling/code/Agents/packages/adapters/src/adapters.test.ts) 补齐 `runDetachedCliProcess` 急停杀灭孙进程单测。
+  3. **前端审批卡分类倒计时 & 右侧栏插件来源区分（`ApprovalCard.tsx`, `RightPanel.tsx`）**：
+     - `ApprovalCard` 按 `plugin_mount`（紫色）/ `mcp_tool`（蓝色）/ 文件与命令高危（红/橙）区分图标与徽章，实时展示剩余倒计时，并在 MCP 类审批等待 ≥ 45 秒时给出外部客户端临界超时提醒，且为 `mcp_tool` 提供「本会话始终允许」按键。
+     - `RightPanel` 明确区分 `手动预设` 与 `会话临时/自主` 挂载来源，支持一键点击「存为默认」将临时挂载写入通讯录默认绑定。
+  4. **规划文档更新（[PROJECT_PLAN.md](file:///Users/yuling/code/Agents/PROJECT_PLAN.md)）**：
+     - 勾选同步 Phase 0 / 1 / 2 实际完成状态，写入 Phase 3 五步推荐推进顺序及「7.1 后续可选拓展功能池（Post-Phase 3 Backlog）」。
+     - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含新增 [hardening-approval-and-pool.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/hardening-approval-and-pool.test.ts) 与 `McpClientPool` / 进程树清理测试）。
