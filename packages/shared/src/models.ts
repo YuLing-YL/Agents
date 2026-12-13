@@ -9,10 +9,41 @@ export type ProviderType =
   | 'openai_compat'
   | 'desktop_bridge';
 
+export type ReasoningEffort =
+  | 'default'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export const REASONING_EFFORT_ORDER: ReasoningEffort[] = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+];
+
+export const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  default: '默认',
+  minimal: '极低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高',
+  max: '最大',
+};
+
 export interface ProviderModelOption {
   id: string;
   name: string;
   providerHint?: string;
+  supportedEfforts?: ReasoningEffort[];
+  defaultEffort?: ReasoningEffort;
+  effortVariantIds?: Partial<Record<ReasoningEffort, string>>;
 }
 
 export type AgentKind = 'agent' | 'chat';
@@ -78,6 +109,7 @@ export interface AgentConfig {
   secretRef?: string;
   hasApiKey?: boolean;
   temperature?: number;
+  reasoningEffort?: ReasoningEffort;
   extraArgs?: string[];
 }
 
@@ -100,6 +132,11 @@ export interface MemberPluginOverrides {
   disabledPluginIds?: string[];
 }
 
+export interface MemberRuntimeOverrides {
+  modelId?: string;
+  reasoningEffort?: ReasoningEffort;
+}
+
 export interface ChatMember {
   chatId: string;
   agentProfileId: string;
@@ -107,6 +144,7 @@ export interface ChatMember {
   lastSeenMessageId: string | null;
   worktreePath: string | null;
   pluginOverrides: MemberPluginOverrides;
+  runtimeOverrides?: MemberRuntimeOverrides;
   joinedAt: number;
   profile?: AgentProfile;
 }
@@ -216,7 +254,8 @@ export interface DiscoveredSoftware {
   version?: string;
   defaultKind: AgentKind;
   defaultModelId: string;
-  availableModels: Array<{ id: string; name: string }>;
+  defaultReasoningEffort?: ReasoningEffort;
+  availableModels: ProviderModelOption[];
   defaultPermissionTier: PermissionTier;
   defaultSystemPrompt: string;
   statusMessage: string;

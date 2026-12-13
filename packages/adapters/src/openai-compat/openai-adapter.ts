@@ -1,10 +1,19 @@
 import OpenAI from 'openai';
-import type { AdapterHealth } from '@weagent/shared';
+import type { AdapterHealth, ReasoningEffort } from '@weagent/shared';
 import type {
   AdapterRunContext,
   AdapterTurnResult,
   AgentAdapter,
 } from '../base.js';
+
+function mapEffortToOpenAI(
+  effort: ReasoningEffort | undefined,
+): 'low' | 'medium' | 'high' | undefined {
+  if (!effort || effort === 'default') return undefined;
+  if (effort === 'minimal') return 'low';
+  if (effort === 'xhigh' || effort === 'max') return 'high';
+  return effort;
+}
 
 const DEFAULT_OPENAI_MODELS = [
   { id: 'gpt-4o-mini', name: 'GPT-4o Mini' },
@@ -59,16 +68,26 @@ export class OpenAICompatAdapter implements AgentAdapter {
     }
     messages.push({ role: 'user', content: ctx.prompt });
 
-    let finalText = '';
-    const stream = await client.chat.completions.create(
-      {
-        model: ctx.agentProfile.modelId || 'gpt-4o-mini',
-        messages,
-        stream: true,
-        temperature: ctx.agentProfile.config.temperature,
-      },
-      { signal: ctx.signal },
+    const reasoningEffort = mapEffortToOpenAI(
+      ctx.agentProfile.config.reasoningEffort,
     );
+
+    let finalText = '';
+    const reqPayload: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming & {
+      reasoning_effort?: 'low' | 'medium' | 'high';
+    } = {
+      model: ctx.agentProfile.modelId || 'gpt-4o-mini',
+      messages,
+      stream: true,
+      temperature: ctx.agentProfile.config.temperature,
+    };
+    if (reasoningEffort) {
+      reqPayload.reasoning_effort = reasoningEffort;
+    }
+
+    const stream = await client.chat.completions.create(reqPayload, {
+      signal: ctx.signal,
+    });
 
     for await (const chunk of stream) {
       if (ctx.signal.aborted) {

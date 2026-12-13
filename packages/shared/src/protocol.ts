@@ -7,9 +7,11 @@ import type {
   ConcurrencyMode,
   DiscoveredSoftware,
   MemberPluginOverrides,
+  MemberRuntimeOverrides,
   PermissionTier,
   ProviderModelOption,
   ProviderType,
+  ReasoningEffort,
 } from './models.js';
 import type {
   PluginKind,
@@ -44,6 +46,7 @@ export interface CreateAgentRequest {
     providerPreset?: AgentConfig['providerPreset'];
     apiKey?: string;
     temperature?: number;
+    reasoningEffort?: ReasoningEffort;
   };
 }
 
@@ -68,6 +71,7 @@ export interface UpdateAgentRequest {
     apiKey?: string;
     clearApiKey?: boolean;
     temperature?: number;
+    reasoningEffort?: ReasoningEffort;
   };
 }
 
@@ -94,6 +98,10 @@ export interface AddChatMemberRequest {
 
 export interface UpdateMemberPluginOverridesRequest {
   overrides: MemberPluginOverrides;
+}
+
+export interface UpdateMemberRuntimeOverridesRequest {
+  overrides: MemberRuntimeOverrides;
 }
 
 export interface SendMessageRequest {

@@ -2,8 +2,11 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { promisify } from 'node:util';
 import {
   classifyToolCallRisk,
+  groupAntigravityModels,
+  resolveAntigravityModelId,
   type AdapterHealth,
   type PermissionTier,
+  type ProviderModelOption,
   type ResolvedMcpServer,
   type ToolCallBlock,
 } from '@weagent/shared';
@@ -64,13 +67,28 @@ interface WorkerInstance {
 }
 
 export const DEFAULT_AGY_MODELS: Array<{ id: string; name: string }> = [
-  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+  { id: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
   { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+  { id: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+  { id: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)' },
+  { id: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
   { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+  { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' },
   { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+  { id: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)' },
+  { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+  { id: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+  { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
   { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+  { id: 'claude-sonnet-5-5-low', name: 'Claude Sonnet 5.5 (Low)' },
+  { id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)' },
   { id: 'claude-sonnet-5-5-high', name: 'Claude Sonnet 5.5 (High)' },
 ];
+
+export const GROUPED_DEFAULT_AGY_MODELS: ProviderModelOption[] =
+  groupAntigravityModels(DEFAULT_AGY_MODELS);
 
 function mapToolStatus(status: unknown): ToolCallBlock['status'] {
   const s = String(status || '').toLowerCase();
@@ -135,7 +153,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
 
   private readonly workers = new Map<string, WorkerInstance>();
   private readonly runToWorkerKey = new Map<string, string>();
-  private cachedModels: Array<{ id: string; name: string }> | null = null;
+  private cachedModels: ProviderModelOption[] | null = null;
   private cachedModelsAt = 0;
 
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
@@ -219,10 +237,16 @@ export class AntigravityAcpAdapter implements AgentAdapter {
     }
 
     if (ctx.agentProfile.modelId) {
+      const grouped = this.cachedModels || GROUPED_DEFAULT_AGY_MODELS;
+      const resolvedModelId = resolveAntigravityModelId(
+        ctx.agentProfile.modelId,
+        ctx.agentProfile.config.reasoningEffort,
+        grouped,
+      );
       try {
         await this.rpc(worker, 'session/set_model', {
           sessionId: worker.sessionId,
-          modelId: ctx.agentProfile.modelId,
+          modelId: resolvedModelId,
         });
       } catch {
         // Model selection fallback if CLI rejects specific model ID
@@ -338,7 +362,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
     await Promise.all(all.map((w) => this.terminateWorker(w)));
   }
 
-  async listModels(cliPath = 'agy'): Promise<Array<{ id: string; name: string }>> {
+  async listModels(cliPath = 'agy'): Promise<ProviderModelOption[]> {
     if (this.cachedModels && Date.now() - this.cachedModelsAt < 60_000) {
       return this.cachedModels;
     }
@@ -356,16 +380,17 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         }
       }
       if (models.length > 0) {
-        this.cachedModels = models;
+        const grouped = groupAntigravityModels(models);
+        this.cachedModels = grouped;
         this.cachedModelsAt = Date.now();
-        return models;
+        return grouped;
       }
     } catch {
       // fallback
     }
-    this.cachedModels = DEFAULT_AGY_MODELS;
+    this.cachedModels = GROUPED_DEFAULT_AGY_MODELS;
     this.cachedModelsAt = Date.now();
-    return DEFAULT_AGY_MODELS;
+    return GROUPED_DEFAULT_AGY_MODELS;
   }
 
   async healthCheck(): Promise<AdapterHealth> {
@@ -389,7 +414,7 @@ export class AntigravityAcpAdapter implements AgentAdapter {
         available: false,
         cliInstalled: false,
         message: `未检测到 agy CLI: ${err instanceof Error ? err.message : String(err)}`,
-        defaultModels: DEFAULT_AGY_MODELS,
+        defaultModels: GROUPED_DEFAULT_AGY_MODELS,
       };
     }
   }

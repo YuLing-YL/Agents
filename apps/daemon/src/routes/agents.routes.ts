@@ -32,6 +32,15 @@ const tierEnum = z.enum([
   'ask_high_risk',
   'full_auto',
 ]);
+const reasoningEffortEnum = z.enum([
+  'default',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
 
 export async function registerAgentRoutes(
   app: FastifyInstance,
@@ -63,6 +72,7 @@ export async function registerAgentRoutes(
           providerPreset: presetEnum.optional(),
           apiKey: z.string().optional(),
           temperature: z.number().optional(),
+          reasoningEffort: reasoningEffortEnum.optional(),
         })
         .optional(),
     });
@@ -96,6 +106,7 @@ export async function registerAgentRoutes(
             apiKey: z.string().optional(),
             clearApiKey: z.boolean().optional(),
             temperature: z.number().optional(),
+            reasoningEffort: reasoningEffortEnum.optional(),
           })
           .optional(),
       });

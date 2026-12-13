@@ -13,6 +13,7 @@ import type {
   HealthResponse,
   ImportPluginsResult,
   MemberPluginOverrides,
+  MemberRuntimeOverrides,
   Message,
   PluginRecord,
   Project,
@@ -142,6 +143,18 @@ export const api = {
   ) =>
     request<{ member: ChatMember; chat: ChatSummary }>(
       `/api/chats/${chatId}/members/${agentId}/plugin-overrides`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ overrides }),
+      },
+    ),
+  setMemberRuntimeOverrides: (
+    chatId: string,
+    agentId: string,
+    overrides: MemberRuntimeOverrides,
+  ) =>
+    request<{ member: ChatMember; chat: ChatSummary }>(
+      `/api/chats/${chatId}/members/${agentId}/runtime-overrides`,
       {
         method: 'PUT',
         body: JSON.stringify({ overrides }),

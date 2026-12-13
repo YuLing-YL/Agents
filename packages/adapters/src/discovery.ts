@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DiscoveredSoftware, ProviderModelOption } from '@weagent/shared';
-import { DEFAULT_AGY_MODELS } from './antigravity/acp-adapter.js';
+import { GROUPED_DEFAULT_AGY_MODELS } from './antigravity/acp-adapter.js';
 import { listCodexCachedModels } from './codex/codex-adapter.js';
 import { listDeepSeekHarnessModels } from './deepseek-harness/dsh-adapter.js';
 import { DEFAULT_DOUBAO_CLI_MODELS } from './doubao/doubao-cli-adapter.js';
@@ -218,7 +218,7 @@ export async function scanLocalAiSoftware(
     geminiBin ? readVersion(geminiBin) : Promise.resolve(undefined),
     listLmStudioLocalModels(lmsBin, skipNet),
   ]);
-  const agyModels = DEFAULT_AGY_MODELS;
+  const agyModels = GROUPED_DEFAULT_AGY_MODELS;
 
   const items: DiscoveredSoftware[] = [];
 
@@ -236,7 +236,8 @@ export async function scanLocalAiSoftware(
     appPath: appExists('Antigravity.app'),
     version: agyVer,
     defaultKind: 'agent',
-    defaultModelId: agyModels[0]?.id || 'gemini-4-neon-high',
+    defaultModelId: agyModels[0]?.id || 'gemini-4-neon',
+    defaultReasoningEffort: agyModels[0]?.defaultEffort || 'high',
     availableModels: agyModels,
     defaultPermissionTier: 'ask_high_risk',
     defaultSystemPrompt:
@@ -265,7 +266,8 @@ export async function scanLocalAiSoftware(
       appPath: appExists('Antigravity.app'),
       version: agyVer,
       defaultKind: 'chat',
-      defaultModelId: geminiOnlyModels[0]?.id || 'gemini-4-neon-high',
+      defaultModelId: geminiOnlyModels[0]?.id || 'gemini-4-neon',
+      defaultReasoningEffort: geminiOnlyModels[0]?.defaultEffort || 'high',
       availableModels:
         geminiOnlyModels.length > 0 ? geminiOnlyModels : agyModels,
       defaultPermissionTier: 'read_only',
@@ -452,6 +454,7 @@ export async function scanLocalAiSoftware(
     version: codexVer,
     defaultKind: 'agent',
     defaultModelId: codexModels[0]?.id || 'gpt-5-codex',
+    defaultReasoningEffort: codexModels[0]?.defaultEffort || 'medium',
     availableModels: codexModels,
     defaultPermissionTier: 'ask_high_risk',
     defaultSystemPrompt:

@@ -87,34 +87,88 @@ export class AdapterRegistry {
         return listCodexCachedModels();
       case 'claude':
         return [
-          { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' },
-          { id: 'claude-opus-4-1', name: 'Claude Opus 4.1' },
-          { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
+          {
+            id: 'claude-sonnet-4-5',
+            name: 'Claude Sonnet 4.5',
+            supportedEfforts: ['low', 'medium', 'high', 'max'],
+            defaultEffort: 'default',
+          },
+          {
+            id: 'claude-opus-4-1',
+            name: 'Claude Opus 4.1',
+            supportedEfforts: ['low', 'medium', 'high', 'max'],
+            defaultEffort: 'default',
+          },
+          {
+            id: 'claude-haiku-4-5',
+            name: 'Claude Haiku 4.5',
+            supportedEfforts: ['low', 'medium', 'high'],
+            defaultEffort: 'default',
+          },
         ];
       case 'gemini':
         return [
-          { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
-          { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
-          { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash' },
+          {
+            id: 'gemini-2.5-flash',
+            name: 'Gemini 2.5 Flash',
+            supportedEfforts: ['minimal', 'low', 'medium', 'high'],
+            defaultEffort: 'default',
+          },
+          {
+            id: 'gemini-2.5-pro',
+            name: 'Gemini 2.5 Pro',
+            supportedEfforts: ['minimal', 'low', 'medium', 'high'],
+            defaultEffort: 'default',
+          },
+          {
+            id: 'gemini-2.0-flash',
+            name: 'Gemini 2.0 Flash',
+            supportedEfforts: [],
+          },
         ];
       case 'openai_compat': {
         const lmsBin = path.join(os.homedir(), '.lmstudio/bin/lms');
         const lmModels = await listLmStudioLocalModels(lmsBin, false);
         return [
           ...lmModels,
-          { id: 'gpt-4o-mini', name: 'GPT-4o Mini' },
-          { id: 'gpt-4o', name: 'GPT-4o' },
-          { id: 'deepseek-chat', name: 'DeepSeek Chat' },
-          { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
-          { id: 'doubao-1.5-pro-32k', name: 'Doubao 1.5 Pro (火山方舟)' },
-          { id: 'qwen-plus', name: 'Qwen Plus' },
+          { id: 'gpt-4o-mini', name: 'GPT-4o Mini', supportedEfforts: [] },
+          { id: 'gpt-4o', name: 'GPT-4o', supportedEfforts: [] },
+          { id: 'deepseek-chat', name: 'DeepSeek Chat', supportedEfforts: [] },
+          {
+            id: 'deepseek-reasoner',
+            name: 'DeepSeek Reasoner',
+            supportedEfforts: ['low', 'medium', 'high'],
+            defaultEffort: 'default',
+          },
+          {
+            id: 'o3',
+            name: 'o3',
+            supportedEfforts: ['low', 'medium', 'high'],
+            defaultEffort: 'default',
+          },
+          {
+            id: 'doubao-1.5-pro-32k',
+            name: 'Doubao 1.5 Pro (火山方舟)',
+            supportedEfforts: [],
+          },
+          {
+            id: 'doubao-1.5-thinking-pro',
+            name: 'Doubao 1.5 Thinking Pro',
+            supportedEfforts: ['low', 'medium', 'high'],
+            defaultEffort: 'default',
+          },
+          { id: 'qwen-plus', name: 'Qwen Plus', supportedEfforts: [] },
         ];
       }
       case 'desktop_bridge':
         return [
-          { id: 'doubao-desktop-work', name: '豆包桌面端（含豆包工作）' },
-          { id: 'chatgpt-desktop', name: 'ChatGPT 桌面端' },
-          { id: 'gemini-desktop', name: 'Gemini 桌面端' },
+          {
+            id: 'doubao-desktop-work',
+            name: '豆包桌面端（含豆包工作）',
+            supportedEfforts: [],
+          },
+          { id: 'chatgpt-desktop', name: 'ChatGPT 桌面端', supportedEfforts: [] },
+          { id: 'gemini-desktop', name: 'Gemini 桌面端', supportedEfforts: [] },
         ];
     }
   }

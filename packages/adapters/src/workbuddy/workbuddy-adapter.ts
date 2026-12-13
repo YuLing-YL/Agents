@@ -8,6 +8,7 @@ import type {
   AdapterHealth,
   PermissionTier,
   ProviderModelOption,
+  ReasoningEffort,
   ResolvedMcpServer,
   ToolCallBlock,
 } from '@weagent/shared';
@@ -23,14 +24,23 @@ const execFileAsync = promisify(execFile);
 export const DEFAULT_WORKBUDDY_CLI_MJS =
   '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs';
 
+const WORKBUDDY_EFFORTS: ReasoningEffort[] = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+];
+
 export const DEFAULT_WORKBUDDY_MODELS: ProviderModelOption[] = [
-  { id: 'auto', name: 'Auto (WorkBuddy 自动调度)' },
-  { id: 'glm-5v-turbo', name: 'GLM-5V Turbo' },
-  { id: 'glm-5.1', name: 'GLM-5.1' },
-  { id: 'glm-5.0-turbo', name: 'GLM-5.0 Turbo' },
-  { id: 'kimi-k2.5', name: 'Kimi K2.5' },
-  { id: 'minimax-m2.7', name: 'MiniMax M2.7' },
-  { id: 'deepseek-v3-2-volc', name: 'DeepSeek V3.2 (Volc)' },
+  { id: 'auto', name: 'Auto (WorkBuddy 自动调度)', supportedEfforts: WORKBUDDY_EFFORTS, defaultEffort: 'default' },
+  { id: 'glm-5v-turbo', name: 'GLM-5V Turbo', supportedEfforts: WORKBUDDY_EFFORTS, defaultEffort: 'default' },
+  { id: 'glm-5.1', name: 'GLM-5.1', supportedEfforts: WORKBUDDY_EFFORTS, defaultEffort: 'default' },
+  { id: 'glm-5.0-turbo', name: 'GLM-5.0 Turbo', supportedEfforts: WORKBUDDY_EFFORTS, defaultEffort: 'default' },
+  { id: 'kimi-k2.5', name: 'Kimi K2.5', supportedEfforts: WORKBUDDY_EFFORTS, defaultEffort: 'default' },
+  { id: 'minimax-m2.7', name: 'MiniMax M2.7', supportedEfforts: WORKBUDDY_EFFORTS, defaultEffort: 'default' },
+  { id: 'deepseek-v3-2-volc', name: 'DeepSeek V3.2 (Volc)', supportedEfforts: WORKBUDDY_EFFORTS, defaultEffort: 'default' },
 ];
 
 export function parseWorkBuddyHelpModels(helpText: string): ProviderModelOption[] {
@@ -43,6 +53,8 @@ export function parseWorkBuddyHelpModels(helpText: string): ProviderModelOption[
     .map((id) => ({
       id,
       name: id === 'auto' ? 'Auto (WorkBuddy 自动调度)' : id,
+      supportedEfforts: WORKBUDDY_EFFORTS,
+      defaultEffort: 'default',
     }));
 }
 
@@ -206,6 +218,10 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
     }
     if (ctx.agentProfile.modelId) {
       args.push('--model', ctx.agentProfile.modelId);
+    }
+    const effort = ctx.agentProfile.config.reasoningEffort;
+    if (effort && effort !== 'default') {
+      args.push('--effort', effort);
     }
     if (ctx.externalSessionId) {
       args.push('--resume', ctx.externalSessionId);

@@ -8,6 +8,7 @@ import type {
   ConcurrencyMode,
   CreateChatRequest,
   MemberPluginOverrides,
+  MemberRuntimeOverrides,
   MessageBlock,
   PermissionTier,
   UpdateChatRequest,
@@ -20,6 +21,14 @@ import type { ProjectsRepository } from './projects.repo.js';
 function safeParseOverrides(raw: string): MemberPluginOverrides {
   try {
     return JSON.parse(raw) as MemberPluginOverrides;
+  } catch {
+    return {};
+  }
+}
+
+function safeParseRuntimeOverrides(raw: string): MemberRuntimeOverrides {
+  try {
+    return JSON.parse(raw) as MemberRuntimeOverrides;
   } catch {
     return {};
   }
@@ -73,6 +82,7 @@ export class ChatsRepository {
       lastSeenMessageId: row.lastSeenMessageId,
       worktreePath: row.worktreePath,
       pluginOverrides: safeParseOverrides(row.pluginOverridesJson),
+      runtimeOverrides: safeParseRuntimeOverrides(row.runtimeOverridesJson),
       joinedAt: row.joinedAt,
       profile: this.agentsRepo.getById(row.agentProfileId) ?? undefined,
     };
@@ -186,6 +196,7 @@ export class ChatsRepository {
           lastSeenMessageId: null,
           worktreePath: null,
           pluginOverridesJson: '{}',
+          runtimeOverridesJson: '{}',
           joinedAt: now + i,
         })
         .run();
@@ -255,6 +266,7 @@ export class ChatsRepository {
         lastSeenMessageId: null,
         worktreePath: null,
         pluginOverridesJson: '{}',
+        runtimeOverridesJson: '{}',
         joinedAt: Date.now(),
       })
       .run();
@@ -319,6 +331,31 @@ export class ChatsRepository {
     this.handle.db
       .update(chatMembers)
       .set({ pluginOverridesJson: JSON.stringify(overrides) })
+      .where(
+        and(
+          eq(chatMembers.chatId, chatId),
+          eq(chatMembers.agentProfileId, agentProfileId),
+        ),
+      )
+      .run();
+    return this.getMember(chatId, agentProfileId);
+  }
+
+  setMemberRuntimeOverrides(
+    chatId: string,
+    agentProfileId: string,
+    overrides: MemberRuntimeOverrides,
+  ): ChatMember | null {
+    const clean: MemberRuntimeOverrides = {};
+    if (overrides.modelId && overrides.modelId.trim()) {
+      clean.modelId = overrides.modelId.trim();
+    }
+    if (overrides.reasoningEffort) {
+      clean.reasoningEffort = overrides.reasoningEffort;
+    }
+    this.handle.db
+      .update(chatMembers)
+      .set({ runtimeOverridesJson: JSON.stringify(clean) })
       .where(
         and(
           eq(chatMembers.chatId, chatId),

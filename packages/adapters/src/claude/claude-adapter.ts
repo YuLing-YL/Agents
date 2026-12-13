@@ -109,6 +109,12 @@ export class ClaudeCliAdapter implements AgentAdapter {
     if (ctx.agentProfile.modelId) {
       args.push('--model', ctx.agentProfile.modelId);
     }
+    const effort = ctx.agentProfile.config.reasoningEffort;
+    if (effort && effort !== 'default') {
+      const mapped =
+        effort === 'minimal' ? 'low' : effort === 'xhigh' ? 'high' : effort;
+      args.push('--effort', mapped);
+    }
 
     const sysAppend = [
       ctx.agentProfile.systemPrompt?.trim(),

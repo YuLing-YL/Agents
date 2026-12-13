@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type {
-  AdapterHealth,
-  PermissionTier,
-  ProviderModelOption,
-  ToolCallBlock,
+import {
+  REASONING_EFFORT_ORDER,
+  type AdapterHealth,
+  type PermissionTier,
+  type ProviderModelOption,
+  type ReasoningEffort,
+  type ToolCallBlock,
 } from '@weagent/shared';
 import type {
   AdapterRunContext,
@@ -30,23 +32,52 @@ export function resolveCodexCliPath(customPath?: string): string {
 }
 
 export const DEFAULT_CODEX_MODELS: ProviderModelOption[] = [
-  { id: 'gpt-5-codex', name: 'GPT-5 Codex' },
-  { id: 'o3', name: 'o3' },
+  {
+    id: 'gpt-5-codex',
+    name: 'GPT-5 Codex',
+    supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'medium',
+  },
+  {
+    id: 'o3',
+    name: 'o3',
+    supportedEfforts: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+  },
 ];
+
+const VALID_EFFORTS = new Set<string>(REASONING_EFFORT_ORDER);
 
 export function listCodexCachedModels(homeDir = os.homedir()): ProviderModelOption[] {
   const cacheFile = path.join(homeDir, '.codex/models_cache.json');
   if (fs.existsSync(cacheFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as {
-        models?: Array<{ slug?: string; display_name?: string }>;
+        models?: Array<{
+          slug?: string;
+          display_name?: string;
+          default_reasoning_level?: string;
+          supported_reasoning_levels?: Array<{ effort?: string }>;
+        }>;
       };
       const items = (parsed.models || [])
         .filter((m) => typeof m.slug === 'string' && m.slug.trim())
-        .map((m) => ({
-          id: m.slug!,
-          name: m.display_name || m.slug!,
-        }));
+        .map((m) => {
+          const efforts = (m.supported_reasoning_levels || [])
+            .map((l) => String(l.effort || '').toLowerCase())
+            .filter((e): e is ReasoningEffort => VALID_EFFORTS.has(e));
+          const def =
+            m.default_reasoning_level &&
+            VALID_EFFORTS.has(m.default_reasoning_level.toLowerCase())
+              ? (m.default_reasoning_level.toLowerCase() as ReasoningEffort)
+              : undefined;
+          return {
+            id: m.slug!,
+            name: m.display_name || m.slug!,
+            supportedEfforts: efforts,
+            defaultEffort: def,
+          };
+        });
       if (items.length > 0) return items;
     } catch {
       // fallback
@@ -143,6 +174,40 @@ function mapTierToSandbox(tier: PermissionTier): string {
   }
 }
 
+export function buildCodexExecArgs(ctx: AdapterRunContext): string[] {
+  const sandbox = mapTierToSandbox(ctx.effectiveTier);
+  const promptParts = [
+    ctx.agentProfile.systemPrompt?.trim()
+      ? `[系统人设]\n${ctx.agentProfile.systemPrompt.trim()}`
+      : '',
+    ctx.resolvedPlugins.skillsPromptAppend?.trim(),
+    ctx.prompt,
+  ].filter(Boolean);
+  const fullPrompt = promptParts.join('\n\n');
+
+  const args: string[] = ctx.externalSessionId
+    ? ['exec', 'resume', ctx.externalSessionId, '--json', '--skip-git-repo-check']
+    : [
+        'exec',
+        '--json',
+        '--skip-git-repo-check',
+        '-C',
+        ctx.cwd,
+        '--sandbox',
+        sandbox,
+      ];
+
+  if (ctx.agentProfile.modelId) {
+    args.push('-m', ctx.agentProfile.modelId);
+  }
+  const effort = ctx.agentProfile.config.reasoningEffort;
+  if (effort && effort !== 'default') {
+    args.push('-c', `model_reasoning_effort=${effort}`);
+  }
+  args.push(fullPrompt);
+  return args;
+}
+
 export class CodexCliAdapter implements AgentAdapter {
   readonly providerType = 'codex' as const;
   readonly isStatefulSession = true;
@@ -151,33 +216,7 @@ export class CodexCliAdapter implements AgentAdapter {
 
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
     const cliPath = resolveCodexCliPath(ctx.agentProfile.config.cliPath);
-    const sandbox = mapTierToSandbox(ctx.effectiveTier);
-
-    const promptParts = [
-      ctx.agentProfile.systemPrompt?.trim()
-        ? `[系统人设]\n${ctx.agentProfile.systemPrompt.trim()}`
-        : '',
-      ctx.resolvedPlugins.skillsPromptAppend?.trim(),
-      ctx.prompt,
-    ].filter(Boolean);
-    const fullPrompt = promptParts.join('\n\n');
-
-    const args: string[] = ctx.externalSessionId
-      ? ['exec', 'resume', ctx.externalSessionId, '--json', '--skip-git-repo-check']
-      : [
-          'exec',
-          '--json',
-          '--skip-git-repo-check',
-          '-C',
-          ctx.cwd,
-          '--sandbox',
-          sandbox,
-        ];
-
-    if (ctx.agentProfile.modelId) {
-      args.push('-m', ctx.agentProfile.modelId);
-    }
-    args.push(fullPrompt);
+    const args = buildCodexExecArgs(ctx);
 
     const linkedCtrl = new AbortController();
     const onAbort = () => linkedCtrl.abort();

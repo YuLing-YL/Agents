@@ -2,8 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  GROUPED_DEFAULT_AGY_MODELS,
+} from './antigravity/acp-adapter.js';
 import { parseClaudeEventLine } from './claude/claude-adapter.js';
-import { parseCodexEventLine } from './codex/codex-adapter.js';
+import {
+  buildCodexExecArgs,
+  listCodexCachedModels,
+  parseCodexEventLine,
+} from './codex/codex-adapter.js';
 import {
   listDeepSeekHarnessModels,
   parseDshEventLine,
@@ -127,8 +134,18 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
 `;
     const parsed = parseDshPatchModels(sampleYaml);
     expect(parsed).toEqual([
-      { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' },
-      { id: 'glm-5.4', name: 'GLM-5.4' },
+      {
+        id: 'deepseek-v4.1-flash',
+        name: 'DeepSeek-V4.1-Flash',
+        supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'default',
+      },
+      {
+        id: 'glm-5.4',
+        name: 'GLM-5.4',
+        supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'default',
+      },
     ]);
 
     const tmpHome = makeTempDir('weagent-dsh-home-');
@@ -188,5 +205,78 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
     expect(claudeEv?.sessionId).toBe('cc_1');
     expect(claudeEv?.thinkingDeltas).toEqual(['hmm']);
     expect(claudeEv?.textDeltas).toEqual(['claude ok']);
+  });
+
+  it('groups Antigravity effort variants, reads Codex supported efforts, and passes effort flags', () => {
+    const neon = GROUPED_DEFAULT_AGY_MODELS.find((m) => m.id === 'gemini-4-neon');
+    expect(neon?.supportedEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(neon?.effortVariantIds?.xhigh).toBe('gemini-4-neon-xhigh');
+
+    const tmpCodexHome = makeTempDir('weagent-codex-home-');
+    fs.mkdirSync(path.join(tmpCodexHome, '.codex'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpCodexHome, '.codex/models_cache.json'),
+      JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-5.6-terra',
+            display_name: 'GPT-5.6 Terra',
+            default_reasoning_level: 'medium',
+            supported_reasoning_levels: [
+              { effort: 'low' },
+              { effort: 'medium' },
+              { effort: 'high' },
+              { effort: 'xhigh' },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const codexModels = listCodexCachedModels(tmpCodexHome);
+    expect(codexModels[0]).toMatchObject({
+      id: 'gpt-5.6-terra',
+      name: 'GPT-5.6 Terra',
+      supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+      defaultEffort: 'medium',
+    });
+
+    const args = buildCodexExecArgs({
+      runId: 'run_1',
+      chatId: 'chat_1',
+      messageId: 'msg_1',
+      agentProfile: {
+        id: 'agent_1',
+        name: 'Codex',
+        avatar: 'CX',
+        kind: 'agent',
+        providerType: 'codex',
+        modelId: 'gpt-5.6-terra',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk',
+        handoffRequiresApproval: false,
+        config: { reasoningEffort: 'xhigh' },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk',
+      cwd: '/tmp',
+      externalSessionId: null,
+      prompt: 'hi',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: {
+        mcpServers: [],
+        skillsPromptAppend: '',
+        fingerprint: 'none',
+      },
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async () => 'approved',
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+    expect(args).toContain('-m');
+    expect(args).toContain('gpt-5.6-terra');
+    expect(args).toContain('-c');
+    expect(args).toContain('model_reasoning_effort=xhigh');
   });
 });

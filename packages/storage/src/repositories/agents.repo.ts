@@ -93,6 +93,7 @@ export class AgentsRepository {
       dshPatchPath: input.config?.dshPatchPath,
       providerPreset: input.config?.providerPreset,
       temperature: input.config?.temperature,
+      reasoningEffort: input.config?.reasoningEffort,
     };
 
     if (input.config?.apiKey && input.config.apiKey.trim()) {
@@ -168,6 +169,10 @@ export class AgentsRepository {
         input.config?.temperature !== undefined
           ? input.config.temperature
           : currentConfig.temperature,
+      reasoningEffort:
+        input.config?.reasoningEffort !== undefined
+          ? input.config.reasoningEffort
+          : currentConfig.reasoningEffort,
       secretRef: currentConfig.secretRef,
     };
 

@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DesktopBridgeAdapter } from '@weagent/adapters';
+import type { AgentProfile } from '@weagent/shared';
+import { DesktopBridgeAdapter, type AgentAdapter } from '@weagent/adapters';
 import { createDaemonServer, type DaemonServerInstance } from '../src/server.js';
 
 const tempDirs: string[] = [];
@@ -193,5 +194,139 @@ describe('Local AI Discovery & Desktop Bridge E2E', () => {
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0].type).toBe('markdown_doc');
     expect(artifacts[0].payload.content).toContain('豆包调研结论');
+  }, 15000);
+
+  it('persists per-chat member model & reasoning overrides without mutating contact defaults', async () => {
+    const dataDir = makeTempDir('weagent-override-data-');
+    process.env.WEAGENT_DATA_DIR = dataDir;
+
+    const observedProfiles: AgentProfile[] = [];
+    const mockCodexAdapter: AgentAdapter = {
+      providerType: 'codex',
+      isStatefulSession: true,
+      async runTurn(ctx) {
+        observedProfiles.push(ctx.agentProfile);
+        ctx.emit({
+          type: 'text_delta',
+          runId: ctx.runId,
+          chatId: ctx.chatId,
+          agentProfileId: ctx.agentProfile.id,
+          messageId: ctx.messageId,
+          delta: `model=${ctx.agentProfile.modelId} effort=${ctx.agentProfile.config.reasoningEffort}`,
+        });
+        return {
+          externalSessionId: 'sess_override',
+          finalText: `model=${ctx.agentProfile.modelId} effort=${ctx.agentProfile.config.reasoningEffort}`,
+        };
+      },
+      async disposeAll() {},
+      async healthCheck() {
+        return {
+          providerType: 'codex',
+          available: true,
+          message: 'mock',
+          defaultModels: [],
+        };
+      },
+    };
+
+    const daemon = await createDaemonServer({
+      dataDir,
+      customAdapters: { codex: mockCodexAdapter },
+    });
+    daemons.push(daemon);
+    const addr = await daemon.start(0, '127.0.0.1');
+
+    // Create contact with default model & effort
+    const created = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Codex-测试',
+          providerType: 'codex',
+          modelId: 'gpt-5-codex',
+          permissionTier: 'read_only',
+          config: { authMode: 'cli', reasoningEffort: 'low' },
+        }),
+      }).then((r) => r.json())
+    ).agent as AgentProfile;
+    expect(created.config.reasoningEffort).toBe('low');
+
+    // Create two chats with the same contact
+    const chatA = (
+      await fetch(`${addr}/api/chats`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'direct',
+          title: 'Chat A',
+          memberAgentIds: [created.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+
+    const chatB = (
+      await fetch(`${addr}/api/chats`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'direct',
+          title: 'Chat B',
+          memberAgentIds: [created.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+
+    // Override model & effort ONLY in Chat A
+    const overrideRes = await fetch(
+      `${addr}/api/chats/${chatA.id}/members/${created.id}/runtime-overrides`,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          overrides: {
+            modelId: 'o3',
+            reasoningEffort: 'xhigh',
+          },
+        }),
+      },
+    ).then((r) => r.json());
+    expect(overrideRes.member.runtimeOverrides).toEqual({
+      modelId: 'o3',
+      reasoningEffort: 'xhigh',
+    });
+
+    // Contact default and Chat B must remain unchanged
+    const fetchedAgents = (
+      await fetch(`${addr}/api/agents`).then((r) => r.json())
+    ).agents as AgentProfile[];
+    const sameContact = fetchedAgents.find((a) => a.id === created.id)!;
+    expect(sameContact.modelId).toBe('gpt-5-codex');
+    expect(sameContact.config.reasoningEffort).toBe('low');
+
+    const fetchedChatB = (
+      await fetch(`${addr}/api/chats/${chatB.id}`).then((r) => r.json())
+    ).chat;
+    expect(fetchedChatB.members[0].runtimeOverrides).toEqual({});
+
+    // Send messages in Chat A and Chat B
+    await fetch(`${addr}/api/chats/${chatA.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'hello A' }),
+    });
+    await fetch(`${addr}/api/chats/${chatB.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'hello B' }),
+    });
+
+    await waitFor(() => observedProfiles.length === 2);
+
+    const runA = observedProfiles.find((p) => p.modelId === 'o3');
+    const runB = observedProfiles.find((p) => p.modelId === 'gpt-5-codex');
+    expect(runA?.config.reasoningEffort).toBe('xhigh');
+    expect(runB?.config.reasoningEffort).toBe('low');
   }, 15000);
 });

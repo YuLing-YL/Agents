@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS chat_members (
   last_seen_message_id TEXT,
   worktree_path TEXT,
   plugin_overrides_json TEXT NOT NULL DEFAULT '{}',
+  runtime_overrides_json TEXT NOT NULL DEFAULT '{}',
   joined_at INTEGER NOT NULL,
   UNIQUE(chat_id, agent_profile_id)
 );
@@ -150,6 +151,23 @@ export function openDatabase(overrideDataDir?: string): WeAgentDbHandle {
     sqlite
       .prepare('INSERT INTO _weagent_migrations (id, applied_at) VALUES (?, ?)')
       .run('0001_init', Date.now());
+  }
+
+  const m2 = sqlite
+    .prepare('SELECT id FROM _weagent_migrations WHERE id = ?')
+    .get('0002_member_runtime_overrides') as { id: string } | undefined;
+  if (!m2) {
+    const cols = sqlite
+      .prepare('PRAGMA table_info(chat_members)')
+      .all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'runtime_overrides_json')) {
+      sqlite.exec(
+        "ALTER TABLE chat_members ADD COLUMN runtime_overrides_json TEXT NOT NULL DEFAULT '{}'",
+      );
+    }
+    sqlite
+      .prepare('INSERT INTO _weagent_migrations (id, applied_at) VALUES (?, ?)')
+      .run('0002_member_runtime_overrides', Date.now());
   }
 
   const db = drizzle(sqlite, { schema });

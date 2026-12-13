@@ -551,8 +551,19 @@ export class ChatOrchestrator {
       const freshChat = this.repos.chats.getSummaryById(chat.id) || chat;
       const freshMember =
         this.repos.chats.getMember(chat.id, agentProfile.id) || member;
+      const runtimeOverrides = freshMember.runtimeOverrides || {};
+      const effectiveProfile: AgentProfile = {
+        ...agentProfile,
+        modelId: runtimeOverrides.modelId || agentProfile.modelId,
+        config: {
+          ...agentProfile.config,
+          reasoningEffort:
+            runtimeOverrides.reasoningEffort ??
+            agentProfile.config.reasoningEffort,
+        },
+      };
       const effectiveTier = computeEffectivePermissionTier(
-        agentProfile.permissionTier,
+        effectiveProfile.permissionTier,
         freshChat.permissionCeiling,
       );
 
@@ -564,13 +575,13 @@ export class ChatOrchestrator {
         );
       }
 
-      const adapter = this.adapters.get(agentProfile.providerType);
+      const adapter = this.adapters.get(effectiveProfile.providerType);
       const chatMessages = this.repos.messages.listByChat(chat.id);
 
       const { prompt, history } = buildAgentPromptAndHistory({
         chat: freshChat,
         member: freshMember,
-        agentProfile,
+        agentProfile: effectiveProfile,
         userMessage,
         quotedArtifacts,
         chatMessages,
@@ -578,7 +589,7 @@ export class ChatOrchestrator {
       });
 
       const resolvedPlugins = resolveAgentPluginsForSession({
-        agentProfileId: agentProfile.id,
+        agentProfileId: effectiveProfile.id,
         chatId: chat.id,
         pluginsRepo: this.repos.plugins,
         chatMemberOverrides: freshMember.pluginOverrides,
@@ -587,13 +598,13 @@ export class ChatOrchestrator {
       });
 
       const cwd = freshChat.project?.rootPath || os.homedir();
-      const apiKey = this.repos.agents.getApiKey(agentProfile.id);
+      const apiKey = this.repos.agents.getApiKey(effectiveProfile.id);
 
       const result = await adapter.runTurn({
         runId,
         chatId: chat.id,
         messageId: assistantMsg.id,
-        agentProfile,
+        agentProfile: effectiveProfile,
         effectiveTier,
         cwd,
         externalSessionId: freshMember.externalSessionId,

@@ -61,6 +61,7 @@ export const chatMembers = sqliteTable(
     lastSeenMessageId: text('last_seen_message_id'),
     worktreePath: text('worktree_path'),
     pluginOverridesJson: text('plugin_overrides_json').notNull().default('{}'),
+    runtimeOverridesJson: text('runtime_overrides_json').notNull().default('{}'),
     joinedAt: integer('joined_at').notNull(),
   },
   (table) => [

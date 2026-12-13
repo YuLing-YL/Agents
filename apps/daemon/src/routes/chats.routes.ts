@@ -9,6 +9,15 @@ const tierEnum = z.enum([
   'ask_high_risk',
   'full_auto',
 ]);
+const reasoningEffortEnum = z.enum([
+  'default',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
 
 export async function registerChatRoutes(
   app: FastifyInstance,
@@ -110,6 +119,28 @@ export async function registerChatRoutes(
       });
       const body = schema.parse(req.body);
       const member = ctx.repos.chats.setMemberPluginOverrides(
+        req.params.id,
+        req.params.agentId,
+        body.overrides,
+      );
+      if (!member) return reply.code(404).send({ error: '会话成员不存在' });
+      const updated = ctx.repos.chats.getSummaryById(req.params.id);
+      if (updated) ctx.orchestrator.emit({ type: 'chat_updated', chat: updated });
+      return { member, chat: updated };
+    },
+  );
+
+  app.put<{ Params: { id: string; agentId: string } }>(
+    '/api/chats/:id/members/:agentId/runtime-overrides',
+    async (req, reply) => {
+      const schema = z.object({
+        overrides: z.object({
+          modelId: z.string().min(1).optional(),
+          reasoningEffort: reasoningEffortEnum.optional(),
+        }),
+      });
+      const body = schema.parse(req.body);
+      const member = ctx.repos.chats.setMemberRuntimeOverrides(
         req.params.id,
         req.params.agentId,
         body.overrides,

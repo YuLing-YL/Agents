@@ -8,6 +8,7 @@ import type {
   AdapterHealth,
   PermissionTier,
   ProviderModelOption,
+  ReasoningEffort,
   ToolCallBlock,
 } from '@weagent/shared';
 import type {
@@ -22,12 +23,14 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_DSH_PATH =
   '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
 
+const DSH_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high'];
+
 export const DEFAULT_DSH_MODELS: ProviderModelOption[] = [
-  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' },
-  { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
-  { id: 'deepseek-flash', name: 'DeepSeek Flash' },
-  { id: 'deepseek-chat', name: 'DeepSeek Chat' },
-  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
+  { id: 'deepseek-flash', name: 'DeepSeek Flash', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
+  { id: 'deepseek-chat', name: 'DeepSeek Chat', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
+  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
 ];
 
 export function parseDshPatchModels(yamlText: string): ProviderModelOption[] {
@@ -60,7 +63,12 @@ export function parseDshPatchModels(yamlText: string): ProviderModelOption[] {
 
     if (hasContextWindow && !seen.has(id)) {
       seen.add(id);
-      models.push({ id, name });
+      models.push({
+        id,
+        name,
+        supportedEfforts: DSH_EFFORTS,
+        defaultEffort: 'default',
+      });
     }
   }
   return models;
@@ -237,15 +245,24 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
     }
 
     let tmpModelPatch: string | null = null;
-    if (ctx.agentProfile.modelId?.trim()) {
+    const effort = ctx.agentProfile.config.reasoningEffort;
+    const hasEffort = Boolean(effort && effort !== 'default');
+    if (ctx.agentProfile.modelId?.trim() || hasEffort) {
       tmpModelPatch = path.join(
         os.tmpdir(),
         `weagent-dsh-model-${crypto.randomUUID().slice(0, 8)}.yml`,
       );
-      const safeModel = ctx.agentProfile.modelId.trim().replace(/['"\r\n]/g, '');
+      const patchConfigLines: string[] = [];
+      if (ctx.agentProfile.modelId?.trim()) {
+        const safeModel = ctx.agentProfile.modelId.trim().replace(/['"\r\n]/g, '');
+        patchConfigLines.push(`    model: ${JSON.stringify(safeModel)}`);
+      }
+      if (hasEffort) {
+        patchConfigLines.push(`    reasoningEffort: ${JSON.stringify(effort)}`);
+      }
       fs.writeFileSync(
         tmpModelPatch,
-        `- id: agent-default-model\n  config:\n    model: ${JSON.stringify(safeModel)}\n`,
+        `- id: agent-default-model\n  config:\n${patchConfigLines.join('\n')}\n`,
         { mode: 0o600 },
       );
       args.push('--patch', tmpModelPatch);

@@ -15,6 +15,9 @@ import {
 } from 'lucide-react';
 import {
   PERMISSION_TIER_LABELS,
+  REASONING_EFFORT_LABELS,
+  reconcileEffortForModel,
+  splitModelAndEffort,
   type AgentConfig,
   type AgentKind,
   type AgentProfile,
@@ -22,6 +25,7 @@ import {
   type PermissionTier,
   type ProviderModelOption,
   type ProviderType,
+  type ReasoningEffort,
 } from '@weagent/shared';
 import { api } from '../../lib/api';
 import { useAppStore } from '../../stores/useAppStore';
@@ -39,7 +43,7 @@ const PROVIDER_LABELS: Record<ProviderType, string> = {
 };
 
 const DEFAULT_MODELS_BY_PROVIDER: Record<ProviderType, string> = {
-  antigravity: 'gemini-4-neon-high',
+  antigravity: 'gemini-4-neon',
   workbuddy: 'auto',
   deepseek_harness: 'deepseek-v4.1-flash',
   doubao_cli: 'doubao-seed-code',
@@ -87,7 +91,9 @@ export function ContactsView() {
   const [kind, setKind] = useState<AgentKind>('agent');
   const [providerType, setProviderType] = useState<ProviderType>('antigravity');
   const [authMode, setAuthMode] = useState<AgentConfig['authMode']>('cli');
-  const [modelId, setModelId] = useState('gemini-4-neon-high');
+  const [modelId, setModelId] = useState('gemini-4-neon');
+  const [reasoningEffort, setReasoningEffort] =
+    useState<ReasoningEffort>('default');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [permissionTier, setPermissionTier] =
     useState<PermissionTier>('ask_high_risk');
@@ -119,6 +125,12 @@ export function ContactsView() {
     setProviderType(item.providerType);
     setAuthMode(item.authMode);
     setModelId(item.defaultModelId);
+    setReasoningEffort(
+      item.defaultReasoningEffort ||
+        item.availableModels?.find((m) => m.id === item.defaultModelId)
+          ?.defaultEffort ||
+        'default',
+    );
     setDraftModels(item.availableModels || []);
     setCustomModelMode(false);
     setSystemPrompt(item.defaultSystemPrompt);
@@ -162,7 +174,14 @@ export function ContactsView() {
       setAuthMode(
         selected.config.authMode || defaultAuthForProvider(selected.providerType),
       );
-      setModelId(selected.modelId);
+      const cached = modelsByProvider[selected.providerType] || [];
+      const split = splitModelAndEffort(
+        selected.modelId,
+        selected.config.reasoningEffort,
+        cached,
+      );
+      setModelId(split.baseModelId);
+      setReasoningEffort(split.effort);
       setCustomModelMode(false);
       setSystemPrompt(selected.systemPrompt);
       setPermissionTier(selected.permissionTier);
@@ -207,6 +226,22 @@ export function ContactsView() {
   }, [draftModels, modelsByProvider, providerType, pickedSoftwareId]);
 
   const modelInList = modelOptions.some((m) => m.id === modelId);
+  const selectedModelOption = modelOptions.find((m) => m.id === modelId);
+  const supportedEfforts = selectedModelOption?.supportedEfforts || [];
+
+  // Normalize legacy suffixed modelIds (e.g. gemini-4-neon-high) once provider models load
+  useEffect(() => {
+    if (modelOptions.length === 0) return;
+    const split = splitModelAndEffort(
+      modelId,
+      reasoningEffort === 'default' ? undefined : reasoningEffort,
+      modelOptions,
+    );
+    if (split.matchedModel && split.baseModelId !== modelId) {
+      setModelId(split.baseModelId);
+      setReasoningEffort(split.effort);
+    }
+  }, [modelOptions]);
 
   const startCreate = async () => {
     setCreating(true);
@@ -230,7 +265,8 @@ export function ContactsView() {
       setKind('agent');
       setProviderType('antigravity');
       setAuthMode('cli');
-      setModelId('gemini-4-neon-high');
+      setModelId('gemini-4-neon');
+      setReasoningEffort('high');
       setSystemPrompt('');
       setPermissionTier('ask_high_risk');
       setHandoffRequiresApproval(false);
@@ -248,7 +284,11 @@ export function ContactsView() {
   const handleProviderChange = (p: ProviderType) => {
     setProviderType(p);
     setDraftModels([]);
-    setModelId(DEFAULT_MODELS_BY_PROVIDER[p]);
+    const nextModelId = DEFAULT_MODELS_BY_PROVIDER[p];
+    setModelId(nextModelId);
+    const list = modelsByProvider[p] || [];
+    const matched = list.find((m) => m.id === nextModelId);
+    setReasoningEffort(matched?.defaultEffort || 'default');
     setCustomModelMode(false);
     setAuthMode(defaultAuthForProvider(p));
     setKind(
@@ -272,6 +312,7 @@ export function ContactsView() {
       { id: 'doubao-1.5-thinking-pro', name: 'Doubao 1.5 Thinking Pro' },
     ]);
     setModelId('doubao-1.5-pro-32k');
+    setReasoningEffort('default');
     setCustomModelMode(false);
     if (name.includes('桌面端桥接')) {
       setName(name.replace(' (桌面端桥接)', ' (火山方舟 API)'));
@@ -305,6 +346,7 @@ export function ContactsView() {
             ? dshPatchPath.trim() || undefined
             : undefined,
         providerPreset,
+        reasoningEffort,
         apiKey: apiKey.trim() || undefined,
       };
 
@@ -458,6 +500,10 @@ export function ContactsView() {
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {a.providerType} · {a.modelId}
+                    {a.config.reasoningEffort &&
+                    a.config.reasoningEffort !== 'default'
+                      ? ` · 推理:${REASONING_EFFORT_LABELS[a.config.reasoningEffort]}`
+                      : ''}
                   </div>
                 </div>
               </div>
@@ -739,7 +785,14 @@ export function ContactsView() {
                         if (e.target.value === '__custom__') {
                           setCustomModelMode(true);
                         } else {
-                          setModelId(e.target.value);
+                          const nextId = e.target.value;
+                          setModelId(nextId);
+                          const nextOpt = modelOptions.find(
+                            (m) => m.id === nextId,
+                          );
+                          setReasoningEffort(
+                            reconcileEffortForModel(reasoningEffort, nextOpt),
+                          );
                         }
                       }}
                       className="w-full rounded-lg border px-3 py-2 outline-none"
@@ -800,6 +853,66 @@ export function ContactsView() {
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Independent Reasoning Effort Control */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="font-medium">
+                  默认推理强度（与模型独立选择）
+                </label>
+                <span
+                  className="text-[11px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {supportedEfforts.length > 0
+                    ? `当前选择：${REASONING_EFFORT_LABELS[reasoningEffort]}`
+                    : '当前模型不支持调节推理强度'}
+                </span>
+              </div>
+
+              {supportedEfforts.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {(!selectedModelOption?.effortVariantIds
+                    ? (['default', ...supportedEfforts] as ReasoningEffort[])
+                    : supportedEfforts
+                  ).map((effort) => {
+                    const active = reasoningEffort === effort;
+                    return (
+                      <button
+                        key={effort}
+                        type="button"
+                        onClick={() => setReasoningEffort(effort)}
+                        className="rounded-lg border px-3 py-1.5 text-[11px] font-medium transition-colors cursor-pointer"
+                        style={{
+                          background: active
+                            ? 'rgba(7, 193, 96, 0.12)'
+                            : 'var(--bg-input)',
+                          borderColor: active
+                            ? 'var(--accent-green)'
+                            : 'var(--border-color)',
+                          color: active
+                            ? 'var(--accent-green)'
+                            : 'var(--text-primary)',
+                        }}
+                      >
+                        {REASONING_EFFORT_LABELS[effort]}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className="rounded-lg border px-3 py-2 text-[11px] opacity-60 cursor-not-allowed"
+                  style={{
+                    background: 'var(--bg-sidebar)',
+                    borderColor: 'var(--border-color)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  当前模型不支持调节推理强度（运行期保持默认行为）
+                </div>
+              )}
             </div>
 
             {/* Gemini CLI vs SDK Switch */}

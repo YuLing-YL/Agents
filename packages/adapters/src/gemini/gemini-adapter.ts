@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
-import type { AdapterHealth } from '@weagent/shared';
+import type { AdapterHealth, ReasoningEffort } from '@weagent/shared';
 import type {
   AdapterRunContext,
   AdapterTurnResult,
@@ -10,6 +10,27 @@ import type {
 import { runDetachedCliProcess } from '../cli-process.js';
 
 const execFileAsync = promisify(execFile);
+
+function mapEffortToThinkingBudget(
+  effort: ReasoningEffort | undefined,
+  modelId: string,
+): number | undefined {
+  if (!effort || effort === 'default') return undefined;
+  if (modelId.includes('2.0-flash')) return undefined;
+  switch (effort) {
+    case 'minimal':
+      return 0;
+    case 'low':
+      return 1024;
+    case 'medium':
+      return 8192;
+    case 'high':
+      return 24576;
+    case 'xhigh':
+    case 'max':
+      return 32768;
+  }
+}
 
 const DEFAULT_GEMINI_MODELS = [
   { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
@@ -57,13 +78,20 @@ export class GeminiAdapter implements AgentAdapter {
       },
     ];
 
+    const modelId = ctx.agentProfile.modelId || 'gemini-2.5-flash';
+    const thinkingBudget = mapEffortToThinkingBudget(
+      ctx.agentProfile.config.reasoningEffort,
+      modelId,
+    );
+
     let finalText = '';
     const stream = await ai.models.generateContentStream({
-      model: ctx.agentProfile.modelId || 'gemini-2.5-flash',
+      model: modelId,
       contents,
       config: {
         systemInstruction,
         abortSignal: ctx.signal,
+        ...(thinkingBudget !== undefined ? { thinkingConfig: { thinkingBudget } } : {}),
       },
     });
 
