@@ -7,6 +7,7 @@ import type {
   MessageBlock,
 } from '@weagent/shared';
 import type { HistoryTurnMessage } from '@weagent/adapters';
+import { buildGroupAwarenessBlock } from './group-routing.js';
 
 function extractPlainText(blocks: MessageBlock[]): string {
   return blocks
@@ -34,6 +35,13 @@ function formatArtifactSection(artifacts: Artifact[]): string {
   return `<referenced_artifacts>\n${parts.join('\n\n')}\n</referenced_artifacts>`;
 }
 
+export interface HandoffTurnContext {
+  fromAgentName: string;
+  fromText: string;
+  fromMessageId?: string;
+  originalUserRequest: string;
+}
+
 export interface BuiltContext {
   prompt: string;
   history: HistoryTurnMessage[];
@@ -47,6 +55,9 @@ export function buildAgentPromptAndHistory(params: {
   quotedArtifacts: Artifact[];
   chatMessages: Message[];
   isStatefulSession: boolean;
+  excludeMessageId?: string;
+  handoffContext?: HandoffTurnContext;
+  pipelineNextTargetNames?: string[];
 }): BuiltContext {
   const {
     chat,
@@ -56,17 +67,36 @@ export function buildAgentPromptAndHistory(params: {
     quotedArtifacts,
     chatMessages,
     isStatefulSession,
+    excludeMessageId,
+    handoffContext,
+    pipelineNextTargetNames,
   } = params;
 
   const userText = extractPlainText(userMessage.blocks);
   const artifactPrefix = formatArtifactSection(quotedArtifacts);
+  const groupAwareness =
+    chat.type === 'group' ? buildGroupAwarenessBlock(agentProfile, chat) : '';
 
-  // Exclude the current userMessage & any currently streaming placeholders
+  const step0PipelineHint =
+    pipelineNextTargetNames && pipelineNextTargetNames.length > 0
+      ? `【协同接力提示】本轮只需要你（${agentProfile.name}）先完成你自己的部分，不要替 ${pipelineNextTargetNames.join('、')} 提前回答，也不要在终端调用对方软件。你输出完成后，系统会自动把你的回复接力转交给 ${pipelineNextTargetNames.join('、')}。`
+      : '';
+
+  const handoffBlock = handoffContext
+    ? [
+        `<original_user_request>\n${handoffContext.originalUserRequest}\n</original_user_request>`,
+        `<handoff_from_collaborator from="${handoffContext.fromAgentName}">\n${handoffContext.fromText}\n</handoff_from_collaborator>`,
+        `请直接基于上方「${handoffContext.fromAgentName}」刚刚发出的实际内容完成属于你（${agentProfile.name}）的任务，严禁自己重新编造或篡改对方发来的内容。如果到这里已经完成用户的需求，请直接输出最终结果，不要再 @ 其他成员以免循环触发。`,
+      ].join('\n\n')
+    : '';
+
+  // Exclude the trigger userMessage, current streaming placeholder, handoff source (when injected explicitly), and unfinished/errored placeholders
   const priorMessages = chatMessages.filter(
     (m) =>
       m.id !== userMessage.id &&
-      m.createdAt <= userMessage.createdAt &&
-      m.status !== 'streaming',
+      m.id !== excludeMessageId &&
+      m.id !== handoffContext?.fromMessageId &&
+      m.status === 'done',
   );
 
   // If this agent already has an active stateful external session, send only incremental delta since last_seen_message_id
@@ -95,11 +125,12 @@ export function buildAgentPromptAndHistory(params: {
       .filter(Boolean);
 
     const promptParts = [
+      handoffContext || pipelineNextTargetNames?.length ? groupAwareness : '',
       unseenLines.length > 0
         ? `<group_delta_context>\n${unseenLines.join('\n')}\n</group_delta_context>`
         : '',
       artifactPrefix,
-      userText,
+      handoffBlock || [step0PipelineHint, userText].filter(Boolean).join('\n\n'),
     ].filter(Boolean);
 
     return {
@@ -109,9 +140,11 @@ export function buildAgentPromptAndHistory(params: {
   }
 
   // Stateless Chat API or fresh session: pass scoped history strictly from this chat_id
-  const history: HistoryTurnMessage[] = priorMessages
+  const scopedHistoryMessages = priorMessages
     .filter((m) => m.senderType !== 'system')
-    .slice(-24)
+    .slice(-24);
+
+  const history: HistoryTurnMessage[] = scopedHistoryMessages
     .map((m) => {
       const txt = extractPlainText(m.blocks);
       if (m.senderType === 'user') {
@@ -129,7 +162,31 @@ export function buildAgentPromptAndHistory(params: {
     })
     .filter((h) => h.content.trim().length > 0);
 
-  const promptParts = [artifactPrefix, userText].filter(Boolean);
+  // CLI adapters only read ctx.prompt (they don't replay ctx.history), so inject scoped prior context into prompt on first stateful turn
+  const freshCliHistoryBlock =
+    isStatefulSession && !handoffContext && history.length > 0
+      ? `<group_history_context>\n${scopedHistoryMessages
+          .slice(-12)
+          .map((m) => {
+            const senderName =
+              m.senderType === 'user'
+                ? '用户'
+                : chat.members.find(
+                    (cm) => cm.agentProfileId === m.senderAgentId,
+                  )?.profile?.name || '协作者';
+            const txt = extractPlainText(m.blocks);
+            return txt ? `[${senderName}]: ${txt}` : '';
+          })
+          .filter(Boolean)
+          .join('\n')}\n</group_history_context>`
+      : '';
+
+  const promptParts = [
+    groupAwareness,
+    freshCliHistoryBlock,
+    artifactPrefix,
+    handoffBlock || [step0PipelineHint, userText].filter(Boolean).join('\n\n'),
+  ].filter(Boolean);
 
   return {
     prompt: promptParts.join('\n\n'),

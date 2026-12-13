@@ -23,7 +23,13 @@ import { ApprovalCard } from '../cards/ApprovalCard';
 import { ExternalHandoffCard } from '../cards/ExternalHandoffCard';
 import { ToolCallCard } from '../cards/ToolCallCard';
 
-function ThinkingBlockView({ text }: { text: string }) {
+function ThinkingBlockView({
+  text,
+  isStreaming = false,
+}: {
+  text: string;
+  isStreaming?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div
@@ -44,8 +50,12 @@ function ThinkingBlockView({ text }: { text: string }) {
         ) : (
           <ChevronRight className="h-3.5 w-3.5" />
         )}
-        <Brain className="h-3.5 w-3.5" />
-        <span>思考过程</span>
+        {isStreaming ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#07c160]" />
+        ) : (
+          <Brain className="h-3.5 w-3.5" />
+        )}
+        <span>{isStreaming ? '正在思考...' : '思考过程'}</span>
       </button>
       {open && (
         <div
@@ -196,8 +206,8 @@ export function MessageBubble({
         >
           {message.blocks.length === 0 && message.status === 'streaming' && (
             <div className="flex items-center gap-1.5 text-xs opacity-60">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>正在响应...</span>
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#07c160]" />
+              <span>正在思考...</span>
             </div>
           )}
 
@@ -220,7 +230,16 @@ export function MessageBubble({
               );
             }
             if (block.type === 'thinking') {
-              return <ThinkingBlockView key={idx} text={block.text} />;
+              const isThinkingStreaming =
+                message.status === 'streaming' &&
+                idx === message.blocks.length - 1;
+              return (
+                <ThinkingBlockView
+                  key={idx}
+                  text={block.text}
+                  isStreaming={isThinkingStreaming}
+                />
+              );
             }
             if (block.type === 'tool_call') {
               return <ToolCallCard key={block.toolCallId + idx} block={block} />;
