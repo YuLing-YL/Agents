@@ -50,6 +50,28 @@ export interface BuiltContext {
   history: HistoryTurnMessage[];
 }
 
+export interface SelfMountCatalogItem {
+  id: string;
+  name: string;
+  kind: 'skill' | 'mcp_server';
+  description?: string;
+}
+
+function formatSelfMountCatalogBlock(
+  catalog?: SelfMountCatalogItem[],
+): string {
+  if (!catalog || catalog.length === 0) return '';
+  const lines = catalog.slice(0, 20).map((item) => {
+    const kindLabel = item.kind === 'skill' ? 'Skill' : 'MCP';
+    const desc = item.description ? ` — ${item.description.slice(0, 100)}` : '';
+    return `- [${kindLabel}] ${item.name} (id: ${item.id})${desc}`;
+  });
+  return `<available_plugins_catalog>
+当前联系人在本会话之外，插件库还有以下未挂载的扩展能力。如当前任务确实需要，可调用 agent-hub MCP 的 \`mount_plugin\`（传入 id 或名称，\`skill\` 免审批立即读取全文，\`mcp_server\` 经用户确认后可用 \`call_mounted_mcp_tool\` 当回合直接调用）；若不需要请忽略：
+${lines.join('\n')}
+</available_plugins_catalog>`;
+}
+
 export function buildAgentPromptAndHistory(params: {
   chat: ChatSummary;
   member: ChatMember;
@@ -61,6 +83,7 @@ export function buildAgentPromptAndHistory(params: {
   excludeMessageId?: string;
   handoffContext?: HandoffTurnContext;
   pipelineNextTargetNames?: string[];
+  selfMountCatalog?: SelfMountCatalogItem[];
 }): BuiltContext {
   const {
     chat,
@@ -73,10 +96,12 @@ export function buildAgentPromptAndHistory(params: {
     excludeMessageId,
     handoffContext,
     pipelineNextTargetNames,
+    selfMountCatalog,
   } = params;
 
   const userText = extractPlainText(userMessage.blocks);
   const artifactPrefix = formatArtifactSection(quotedArtifacts);
+  const selfMountBlock = formatSelfMountCatalogBlock(selfMountCatalog);
   const groupAwareness =
     chat.type === 'group' ? buildGroupAwarenessBlock(agentProfile, chat) : '';
 
@@ -131,6 +156,7 @@ export function buildAgentPromptAndHistory(params: {
 
     const promptParts = [
       handoffContext || pipelineNextTargetNames?.length ? groupAwareness : '',
+      selfMountBlock,
       unseenLines.length > 0
         ? `<group_delta_context>\n${unseenLines.join('\n')}\n</group_delta_context>`
         : '',
@@ -188,6 +214,7 @@ export function buildAgentPromptAndHistory(params: {
 
   const promptParts = [
     groupAwareness,
+    selfMountBlock,
     freshCliHistoryBlock,
     artifactPrefix,
     handoffBlock || [step0PipelineHint, userText].filter(Boolean).join('\n\n'),

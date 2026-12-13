@@ -41,6 +41,8 @@ export async function registerAgentRoutes(
           apiKey: z.string().optional(),
           temperature: z.number().optional(),
           reasoningEffort: reasoningEffortEnum.optional(),
+          allowSelfMountPlugins: z.boolean().optional(),
+          rolePresetId: z.string().optional(),
         })
         .optional(),
     });
@@ -75,6 +77,8 @@ export async function registerAgentRoutes(
             clearApiKey: z.boolean().optional(),
             temperature: z.number().optional(),
             reasoningEffort: reasoningEffortEnum.optional(),
+            allowSelfMountPlugins: z.boolean().optional(),
+            rolePresetId: z.string().optional(),
           })
           .optional(),
       });

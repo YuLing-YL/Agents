@@ -111,6 +111,8 @@ export interface AgentConfig {
   temperature?: number;
   reasoningEffort?: ReasoningEffort;
   extraArgs?: string[];
+  allowSelfMountPlugins?: boolean;
+  rolePresetId?: string;
 }
 
 export interface AgentProfile {

@@ -399,4 +399,102 @@ describe('@weagent/mcp-hub', () => {
     );
     expect(upstreamCallCount).toBe(2);
   });
+
+  it('dynamically filters tools/list for direct vs group & self-mount permissions and runs self-mount tools', async () => {
+    const deps: AgentHubToolDeps = {
+      getChatMembers: () => members,
+      scheduleHandoff: () => ({
+        accepted: false,
+        toAgentId: '',
+        toAgentName: '',
+        requiresApproval: false,
+        message: 'noop',
+      }),
+      postMessage: () => ({ messageId: 'm1', createdAt: 1 }),
+      listProjectArtifacts: () => [],
+      readArtifact: () => null,
+      getChatType: (chatId) => (chatId === 'direct_1' ? 'direct' : 'group'),
+      isSelfMountAllowed: (agentId) => agentId === 'agent_codex',
+      listAvailablePlugins: () => [
+        {
+          id: 'p_skill',
+          name: 'tdd-skill',
+          kind: 'skill',
+          description: 'TDD discipline',
+          mounted: false,
+        },
+      ],
+      mountPlugin: async ({ pluginIdOrName }) => ({
+        mounted: true,
+        kind: 'skill',
+        pluginId: pluginIdOrName,
+        name: 'tdd-skill',
+        content: 'Write failing test first.',
+        status: 'mounted',
+        message: 'Mounted skill',
+      }),
+      callMountedMcpTool: async ({ toolName }) => ({
+        ok: true,
+        contentText: `ran:${toolName}`,
+      }),
+    };
+
+    // Direct chat + selfMount allowed -> ONLY 3 self-mount tools
+    const directList = await handleMcpJsonRpcRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      { chatId: 'direct_1', agentProfileId: 'agent_codex' },
+      deps,
+    );
+    expect(
+      (directList.body?.result as { tools: Array<{ name: string }> }).tools.map(
+        (t) => t.name,
+      ),
+    ).toEqual([
+      'list_available_plugins',
+      'mount_plugin',
+      'call_mounted_mcp_tool',
+    ]);
+
+    // Group chat + selfMount disallowed -> ONLY 5 group tools
+    const restrictedGroupList = await handleMcpJsonRpcRequest(
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      { chatId: 'group_1', agentProfileId: 'agent_agy' },
+      deps,
+    );
+    expect(
+      (
+        restrictedGroupList.body?.result as { tools: Array<{ name: string }> }
+      ).tools.map((t) => t.name),
+    ).toHaveLength(5);
+
+    // Rejected when disabled
+    const blockedMount = await handleMcpJsonRpcRequest(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'mount_plugin', arguments: { plugin_id: 'p_skill' } },
+      },
+      { chatId: 'group_1', agentProfileId: 'agent_agy' },
+      deps,
+    );
+    expect((blockedMount.body?.result as { isError?: boolean }).isError).toBe(true);
+
+    // Allowed execution
+    const okMount = await handleMcpJsonRpcRequest(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'mount_plugin', arguments: { plugin_id: 'p_skill' } },
+      },
+      { chatId: 'direct_1', agentProfileId: 'agent_codex' },
+      deps,
+    );
+    expect((okMount.body?.result as { isError?: boolean }).isError).toBe(false);
+    const parsedMount = JSON.parse(
+      (okMount.body?.result as { content: Array<{ text: string }> }).content[0].text,
+    );
+    expect(parsedMount.content).toBe('Write failing test first.');
+  });
 });

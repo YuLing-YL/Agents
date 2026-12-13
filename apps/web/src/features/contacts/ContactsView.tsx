@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   PERMISSION_TIER_LABELS,
+  ROLE_PROMPT_PRESETS,
   splitModelAndEffort,
   type AgentConfig,
   type AgentKind,
@@ -92,10 +93,14 @@ export function ContactsView() {
   const [modelId, setModelId] = useState('gemini-4-neon');
   const [reasoningEffort, setReasoningEffort] =
     useState<ReasoningEffort>('default');
+  const [useRolePrompt, setUseRolePrompt] = useState(false);
+  const [rolePresetId, setRolePresetId] = useState('');
+  const [showPromptEditor, setShowPromptEditor] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [permissionTier, setPermissionTier] =
     useState<PermissionTier>('ask_high_risk');
   const [handoffRequiresApproval, setHandoffRequiresApproval] = useState(false);
+  const [allowSelfMountPlugins, setAllowSelfMountPlugins] = useState(true);
   const [cliPath, setCliPath] = useState('');
   const [dshProfile, setDshProfile] = useState('headless');
   const [dshPatchPath, setDshPatchPath] = useState('');
@@ -134,9 +139,13 @@ export function ContactsView() {
     );
     setDraftModels(item.availableModels || []);
     setCustomModelMode(false);
-    setSystemPrompt(item.defaultSystemPrompt);
+    setUseRolePrompt(false);
+    setRolePresetId('');
+    setShowPromptEditor(false);
+    setSystemPrompt('');
     setPermissionTier(item.defaultPermissionTier);
     setHandoffRequiresApproval(false);
+    setAllowSelfMountPlugins(true);
     setCliPath(item.binaryPath || '');
     setDshProfile('headless');
     setDshPatchPath('');
@@ -183,9 +192,17 @@ export function ContactsView() {
       setModelId(split.baseModelId);
       setReasoningEffort(split.effort);
       setCustomModelMode(false);
-      setSystemPrompt(selected.systemPrompt);
+      const existingPrompt = selected.systemPrompt || '';
+      const hasPrompt = Boolean(existingPrompt.trim());
+      setUseRolePrompt(hasPrompt);
+      setRolePresetId(
+        selected.config.rolePresetId || (hasPrompt ? 'custom' : ''),
+      );
+      setShowPromptEditor(false);
+      setSystemPrompt(existingPrompt);
       setPermissionTier(selected.permissionTier);
       setHandoffRequiresApproval(selected.handoffRequiresApproval);
+      setAllowSelfMountPlugins(selected.config.allowSelfMountPlugins !== false);
       setCliPath(selected.config.cliPath || '');
       setDshProfile(selected.config.dshProfile || 'headless');
       setDshPatchPath(selected.config.dshPatchPath || '');
@@ -266,9 +283,13 @@ export function ContactsView() {
       setAuthMode('cli');
       setModelId('gemini-4-neon');
       setReasoningEffort('high');
+      setUseRolePrompt(false);
+      setRolePresetId('');
+      setShowPromptEditor(false);
       setSystemPrompt('');
       setPermissionTier('ask_high_risk');
       setHandoffRequiresApproval(false);
+      setAllowSelfMountPlugins(true);
       setCliPath('');
       setDshProfile('headless');
       setDshPatchPath('');
@@ -330,6 +351,7 @@ export function ContactsView() {
     }
     setSaving(true);
     try {
+      const effectiveSystemPrompt = useRolePrompt ? systemPrompt : '';
       const configPayload = {
         authMode,
         cliPath: cliPath.trim() || undefined,
@@ -346,6 +368,8 @@ export function ContactsView() {
             : undefined,
         providerPreset,
         reasoningEffort,
+        allowSelfMountPlugins,
+        rolePresetId: useRolePrompt ? rolePresetId || undefined : undefined,
         apiKey: apiKey.trim() || undefined,
       };
 
@@ -357,7 +381,7 @@ export function ContactsView() {
           kind,
           providerType,
           modelId: modelId.trim() || DEFAULT_MODELS_BY_PROVIDER[providerType],
-          systemPrompt,
+          systemPrompt: effectiveSystemPrompt,
           permissionTier,
           handoffRequiresApproval,
           config: configPayload,
@@ -370,7 +394,7 @@ export function ContactsView() {
           kind,
           providerType,
           modelId: modelId.trim(),
-          systemPrompt,
+          systemPrompt: effectiveSystemPrompt,
           permissionTier,
           handoffRequiresApproval,
           config: configPayload,
@@ -727,28 +751,130 @@ export function ContactsView() {
               </div>
             </div>
 
-            <div>
-              <label className="mb-1 block font-medium">
-                角色人设（System Prompt）
+            {/* Optional Profession System Prompt (Default OFF) */}
+            <div
+              className="rounded-lg border p-3 space-y-2.5"
+              style={{ borderColor: 'var(--border-color)' }}
+            >
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <div>
+                  <div className="font-medium">
+                    附加职业人设（System Prompt）
+                  </div>
+                  <div
+                    className="text-[11px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    默认不加，保持模型原生回答；开启后选择职业即可自动内置规范提示词
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={useRolePrompt}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setUseRolePrompt(checked);
+                    if (checked && !systemPrompt.trim()) {
+                      const first = ROLE_PROMPT_PRESETS[0]!;
+                      setRolePresetId(first.id);
+                      setSystemPrompt(first.prompt);
+                    }
+                  }}
+                />
               </label>
-              <textarea
-                rows={4}
-                value={systemPrompt}
-                onChange={(e) => setSystemPrompt(e.target.value)}
-                placeholder="定义该联系人实例的专长、风格、输出规范与约束..."
-                className="w-full rounded-lg border px-3 py-2 outline-none"
-                style={{
-                  background: 'var(--bg-input)',
-                  borderColor: 'var(--border-color)',
-                }}
-              />
+
+              {useRolePrompt && (
+                <div className="space-y-2.5 border-t pt-2.5" style={{ borderColor: 'var(--border-color)' }}>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {ROLE_PROMPT_PRESETS.map((preset) => {
+                      const active = rolePresetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setRolePresetId(preset.id);
+                            setSystemPrompt(preset.prompt);
+                          }}
+                          className={`rounded-lg border px-2.5 py-2 text-left cursor-pointer transition-colors ${
+                            active ? 'border-[#07c160] bg-[#07c160]/8' : 'hover:bg-black/5'
+                          }`}
+                          style={{
+                            borderColor: active
+                              ? '#07c160'
+                              : 'var(--border-color)',
+                          }}
+                        >
+                          <div className="font-semibold text-[11px]">
+                            {preset.label}
+                          </div>
+                          <div
+                            className="mt-0.5 text-[10px] line-clamp-1"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {preset.tagline}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPromptEditor((v) => !v)}
+                      className="text-[11px] font-medium text-[#07c160] hover:underline cursor-pointer"
+                    >
+                      {showPromptEditor
+                        ? '收起自定义提示词'
+                        : '查看 / 自定义提示词（可选）'}
+                    </button>
+                    {showPromptEditor && (
+                      <textarea
+                        rows={3}
+                        value={systemPrompt}
+                        onChange={(e) => {
+                          setSystemPrompt(e.target.value);
+                          setRolePresetId('custom');
+                        }}
+                        placeholder="选择上方职业会自动填入；如需微调可在此编辑..."
+                        className="mt-1.5 w-full rounded-lg border px-3 py-2 outline-none"
+                        style={{
+                          background: 'var(--bg-input)',
+                          borderColor: 'var(--border-color)',
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Bound Plugins Checklist */}
             <div className="space-y-2">
-              <div className="flex items-center gap-1.5 font-medium">
-                <Puzzle className="h-3.5 w-3.5 text-[#07c160]" />
-                <span>挂载能力插件（严格隔离，仅注入当前角色实例）</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-medium">
+                  <Puzzle className="h-3.5 w-3.5 text-[#07c160]" />
+                  <span>能力插件与 Skill 挂载（支持自主按需 + 手动预设）</span>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowSelfMountPlugins}
+                    onChange={(e) =>
+                      setAllowSelfMountPlugins(e.target.checked)
+                    }
+                  />
+                  <span>允许 Agent 按需自主挂载</span>
+                </label>
+              </div>
+              <div
+                className="text-[11px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {allowSelfMountPlugins
+                  ? '已开启自主挂载：Skill 将免审批按需生效，MCP 申请将弹出审批卡，均仅作用于当前会话；下方勾选则每次启动自动预设注入。'
+                  : '已关闭自主挂载：仅注入下方人工勾选的插件与 Skill，不会读取未挂载项。'}
               </div>
               {plugins.length === 0 ? (
                 <div

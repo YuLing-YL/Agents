@@ -46,6 +46,8 @@ export interface CreateAgentRequest {
     apiKey?: string;
     temperature?: number;
     reasoningEffort?: ReasoningEffort;
+    allowSelfMountPlugins?: boolean;
+    rolePresetId?: string;
   };
 }
 
@@ -71,6 +73,8 @@ export interface UpdateAgentRequest {
     clearApiKey?: boolean;
     temperature?: number;
     reasoningEffort?: ReasoningEffort;
+    allowSelfMountPlugins?: boolean;
+    rolePresetId?: string;
   };
 }
 

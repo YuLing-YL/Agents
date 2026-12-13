@@ -1,6 +1,6 @@
 import {
-  AGENT_HUB_TOOL_DEFINITIONS,
   executeAgentHubTool,
+  getToolDefinitionsForContext,
   type AgentHubRequestContext,
   type AgentHubToolDeps,
 } from './tools.js';
@@ -86,7 +86,7 @@ export async function handleMcpJsonRpcRequest(
         jsonrpc: '2.0',
         id,
         result: {
-          tools: AGENT_HUB_TOOL_DEFINITIONS,
+          tools: getToolDefinitionsForContext(ctx, deps),
         },
       },
     };

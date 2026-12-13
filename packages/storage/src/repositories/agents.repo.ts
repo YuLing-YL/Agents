@@ -94,6 +94,8 @@ export class AgentsRepository {
       providerPreset: input.config?.providerPreset,
       temperature: input.config?.temperature,
       reasoningEffort: input.config?.reasoningEffort,
+      allowSelfMountPlugins: input.config?.allowSelfMountPlugins,
+      rolePresetId: input.config?.rolePresetId,
     };
 
     if (input.config?.apiKey && input.config.apiKey.trim()) {
@@ -173,6 +175,14 @@ export class AgentsRepository {
         input.config?.reasoningEffort !== undefined
           ? input.config.reasoningEffort
           : currentConfig.reasoningEffort,
+      allowSelfMountPlugins:
+        input.config?.allowSelfMountPlugins !== undefined
+          ? input.config.allowSelfMountPlugins
+          : currentConfig.allowSelfMountPlugins,
+      rolePresetId:
+        input.config && 'rolePresetId' in input.config
+          ? input.config.rolePresetId
+          : currentConfig.rolePresetId,
       secretRef: currentConfig.secretRef,
     };
 

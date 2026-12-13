@@ -21,6 +21,35 @@ export interface PostHubMessageResult {
   createdAt: number;
 }
 
+export interface AvailablePluginSummary {
+  id: string;
+  name: string;
+  kind: 'skill' | 'mcp_server';
+  description: string;
+  mounted: boolean;
+  sourceClient?: string;
+}
+
+export interface MountPluginResult {
+  mounted: boolean;
+  kind?: 'skill' | 'mcp_server';
+  pluginId?: string;
+  name?: string;
+  content?: string;
+  tools?: Array<{
+    name: string;
+    description?: string;
+    inputSchema?: Record<string, unknown>;
+  }>;
+  status?: 'mounted' | 'rejected' | 'not_found' | 'disabled';
+  message: string;
+}
+
+export interface CallMountedMcpToolResult {
+  ok: boolean;
+  contentText: string;
+}
+
 export interface AgentHubToolDeps {
   getChatMembers: (chatId: string) => ChatMember[];
   scheduleHandoff: (input: {
@@ -46,6 +75,29 @@ export interface AgentHubToolDeps {
     chatId: string,
     artifactId: string,
   ) => Promise<Artifact | null> | Artifact | null;
+  getChatType?: (chatId: string) => 'direct' | 'group';
+  isSelfMountAllowed?: (agentProfileId: string) => boolean;
+  listAvailablePlugins?: (input: {
+    chatId: string;
+    agentProfileId: string;
+    query?: string;
+    kind?: 'skill' | 'mcp_server';
+  }) => Promise<AvailablePluginSummary[]> | AvailablePluginSummary[];
+  mountPlugin?: (input: {
+    chatId: string;
+    agentProfileId: string;
+    runId?: string;
+    pluginIdOrName: string;
+    reason?: string;
+  }) => Promise<MountPluginResult>;
+  callMountedMcpTool?: (input: {
+    chatId: string;
+    agentProfileId: string;
+    runId?: string;
+    pluginIdOrName: string;
+    toolName: string;
+    args: Record<string, unknown>;
+  }) => Promise<CallMountedMcpToolResult>;
 }
 
 export interface McpToolDefinition {
@@ -147,6 +199,88 @@ export const AGENT_HUB_TOOL_DEFINITIONS: McpToolDefinition[] = [
   },
 ];
 
+export const SELF_MOUNT_TOOL_DEFINITIONS: McpToolDefinition[] = [
+  {
+    name: 'list_available_plugins',
+    description:
+      '查询 WeAgent 插件库中可供你按需挂载的 Skill 技能包与 MCP 工具服务列表（含当前会话是否已挂载状态）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: '可选关键字过滤（匹配名称或描述）。',
+        },
+        kind: {
+          type: 'string',
+          enum: ['skill', 'mcp_server'],
+          description: '可选类型过滤：skill 或 mcp_server。',
+        },
+      },
+    },
+  },
+  {
+    name: 'mount_plugin',
+    description:
+      '按需为自己在当前会话挂载一个未启用的 Skill 或 MCP 插件。Skill 免审批并立即返回全文；MCP 插件会向用户发起确认，获批后返回可用工具列表并可立刻用 call_mounted_mcp_tool 调用。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        plugin_id: {
+          type: 'string',
+          description: '要挂载的插件 ID 或精确名称（可通过 list_available_plugins 查看）。',
+        },
+        reason: {
+          type: 'string',
+          description: '申请挂载的原因说明（展示给用户审批参考，MCP 挂载强烈建议填写）。',
+        },
+      },
+      required: ['plugin_id'],
+    },
+  },
+  {
+    name: 'call_mounted_mcp_tool',
+    description:
+      '当你在本回合刚通过 mount_plugin 审批挂载了一个 MCP 插件后，可直接通过此工具在当前回合调用它的指定工具（无需等待下一轮对话）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        plugin_id: {
+          type: 'string',
+          description: '已挂载的 MCP 插件 ID 或名称。',
+        },
+        tool_name: {
+          type: 'string',
+          description: '该 MCP 服务提供的工具名称（由 mount_plugin 返回）。',
+        },
+        arguments: {
+          type: 'object',
+          description: '传递给该工具的 JSON 参数对象。',
+        },
+      },
+      required: ['plugin_id', 'tool_name'],
+    },
+  },
+];
+
+export function getToolDefinitionsForContext(
+  ctx: AgentHubRequestContext,
+  deps: AgentHubToolDeps,
+): McpToolDefinition[] {
+  const tools: McpToolDefinition[] = [];
+  const chatType = deps.getChatType ? deps.getChatType(ctx.chatId) : 'group';
+  if (chatType !== 'direct') {
+    tools.push(...AGENT_HUB_TOOL_DEFINITIONS);
+  }
+  const allowSelfMount =
+    Boolean(deps.mountPlugin) &&
+    Boolean(deps.isSelfMountAllowed?.(ctx.agentProfileId));
+  if (allowSelfMount) {
+    tools.push(...SELF_MOUNT_TOOL_DEFINITIONS);
+  }
+  return tools;
+}
+
 const handoffSchema = z.object({
   to_agent_id: z.string().min(1),
   summary: z.string().min(1),
@@ -165,6 +299,22 @@ const listArtifactsSchema = z.object({
 
 const readArtifactSchema = z.object({
   artifact_id: z.string().min(1),
+});
+
+const listPluginsSchema = z.object({
+  query: z.string().optional(),
+  kind: z.enum(['skill', 'mcp_server']).optional(),
+});
+
+const mountPluginSchema = z.object({
+  plugin_id: z.string().min(1),
+  reason: z.string().optional(),
+});
+
+const callMountedMcpToolSchema = z.object({
+  plugin_id: z.string().min(1),
+  tool_name: z.string().min(1),
+  arguments: z.record(z.unknown()).optional(),
 });
 
 export async function executeAgentHubTool(
@@ -240,6 +390,63 @@ export async function executeAgentHubTool(
         };
       }
       return { ok: true, data: { artifact: art } };
+    }
+
+    case 'list_available_plugins': {
+      if (!deps.isSelfMountAllowed?.(ctx.agentProfileId) || !deps.listAvailablePlugins) {
+        return {
+          ok: false,
+          data: { error: '当前联系人未开启按需自主挂载插件权限。' },
+        };
+      }
+      const args = listPluginsSchema.parse(rawArgs || {});
+      const plugins = await deps.listAvailablePlugins({
+        chatId: ctx.chatId,
+        agentProfileId: ctx.agentProfileId,
+        query: args.query,
+        kind: args.kind,
+      });
+      return { ok: true, data: { plugins } };
+    }
+
+    case 'mount_plugin': {
+      if (!deps.isSelfMountAllowed?.(ctx.agentProfileId) || !deps.mountPlugin) {
+        return {
+          ok: false,
+          data: { error: '当前联系人已关闭「按需自主挂载插件」开关，无法自主挂载。' },
+        };
+      }
+      const args = mountPluginSchema.parse(rawArgs || {});
+      const res = await deps.mountPlugin({
+        chatId: ctx.chatId,
+        agentProfileId: ctx.agentProfileId,
+        runId: ctx.runId,
+        pluginIdOrName: args.plugin_id,
+        reason: args.reason,
+      });
+      return { ok: res.mounted, data: res };
+    }
+
+    case 'call_mounted_mcp_tool': {
+      if (!deps.isSelfMountAllowed?.(ctx.agentProfileId) || !deps.callMountedMcpTool) {
+        return {
+          ok: false,
+          data: { error: '当前联系人未开启按需自主挂载/桥接调用 MCP 工具权限。' },
+        };
+      }
+      const args = callMountedMcpToolSchema.parse(rawArgs || {});
+      const outcome = await deps.callMountedMcpTool({
+        chatId: ctx.chatId,
+        agentProfileId: ctx.agentProfileId,
+        runId: ctx.runId,
+        pluginIdOrName: args.plugin_id,
+        toolName: args.tool_name,
+        args: args.arguments || {},
+      });
+      return {
+        ok: outcome.ok,
+        data: { output: outcome.contentText },
+      };
     }
 
     default:

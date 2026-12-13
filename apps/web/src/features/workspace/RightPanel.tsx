@@ -509,7 +509,20 @@ export function RightPanel() {
                   >
                     <div className="flex items-center justify-between">
                       <div>
-                        <div className="font-semibold">{prof.name}</div>
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <span>{prof.name}</span>
+                          <span
+                            className={`rounded px-1 py-0.2 text-[9px] font-medium ${
+                              prof.config.allowSelfMountPlugins !== false
+                                ? 'bg-[#07c160]/12 text-[#07c160]'
+                                : 'bg-neutral-500/15 text-neutral-500'
+                            }`}
+                          >
+                            {prof.config.allowSelfMountPlugins !== false
+                              ? '按需挂载'
+                              : '仅手动'}
+                          </span>
+                        </div>
                         <div
                           className="text-[10px]"
                           style={{ color: 'var(--text-muted)' }}
