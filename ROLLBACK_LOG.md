@@ -47,6 +47,7 @@
 | `rb-005` | `f92ba57` (`f92ba57d05076d6a58c964ac0417006465fa3d75`) | 2026-12-13 04:53:27 -0800 | 将 `GET /api/health` 改为非阻塞缓存模式防止探活超时，优化前端首屏启动链路并新增 `Failed to fetch` 中文提示与 Daemon 断线重连横幅 | 已推送至 `origin` |
 | `rb-006` | `06295d2` (`06295d212fab79340f2a4c1140a290db55478456`) | 2026-12-13 05:04:27 -0800 | 修复群聊多 `@` 顺序接力与并发竞争错乱、精准传递前一棒真实回复上下文（含首次 CLI 会话）、新增群聊成员 `@` 自动接力与 `maxHops` 防循环保护及按需「正在思考...」动态显示 | 已推送至 `origin` |
 | `rb-007` | `e3f9c4c` (`e3f9c4c5f2f211c40b607f0927b615ff8bac05a2`) | 2026-12-13 05:19:42 -0800 | Phase 2 前结构梳理与死代码清理：移除废弃路由/状态与死分支、合并 Daemon 校验 Schema、拆分 `ContactsView` 子组件、修正种子数据与 `gemini` CLI 发现文案 | 已推送至 `origin` |
+| `rb-008` | `726e57a` (`726e57a43b7ff9ab9f24de54a5c14684c0a957d0`) | 2026-12-13 05:28:53 -0800 | Phase 2A：内置 `agent-hub-mcp` Hub 服务、`HandoffGate` 结构化交接审批卡、Claude/Codex 按会话 MCP 注入、群聊顶部急停与 `maxHops` 设置 | 已推送至 `origin` |
 
 ---
 
@@ -189,3 +190,25 @@
   4. **规范化种子数据、发现说明与测试隔离（`seed.ts`, `discovery.ts`, `adapters.test.ts`）**：
      - 将初始 `seed.ts` 中的 Antigravity 示例改为标准基础模型 `gemini-4-neon` + `reasoningEffort: 'high'`。
      - 更新 `gemini_cli` 发现提示为准确说明（个人账号已由 Google 迁移至 Antigravity 或 AI Studio API Key），并为 Claude / Gemini 发现模型补充 `supportedEfforts` 元数据；为 `scanLocalAiSoftware` 新增 `isolatedScan` 选项保证单元测试不受宿主机全局 CLI 干扰。
+
+---
+
+### `rb-008` — `726e57a` (2026-12-13 05:28:53 -0800)
+
+- **完整 Commit Hash**: `726e57a43b7ff9ab9f24de54a5c14684c0a957d0`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-008` 或 `git checkout 726e57a`
+  - 回退：`git reset --hard rb-008` 或 `git reset --hard 726e57a`
+- **提交范围**: 34 个文件修改/新增（`packages/shared`, `packages/storage`, `packages/mcp-hub`, `packages/adapters`, `packages/orchestrator`, `apps/daemon`, `apps/web`, `pnpm-lock.yaml`）
+- **变更内容摘要**:
+  1. **内置 `agent-hub-mcp` 包与 JSON-RPC Hub 路由（`packages/mcp-hub`, `apps/daemon/src/routes/mcp-hub.routes.ts`, `server.ts`）**：
+     - 新增 `@weagent/mcp-hub` workspace 包，实现 Streamable HTTP JSON-RPC 2.0 处理器（`initialize`、`ping`、`tools/list`、`tools/call`、`notifications/*`）与 5 个群聊协同工具：`list_chat_members`、`handoff_task`、`post_message`、`list_project_artifacts`、`read_artifact`。
+     - Daemon 启动时挂载 `/mcp/agent-hub` 并将动态监听地址注入 `ChatOrchestrator`，群聊会话自动为 CLI/ACP Agent 注入只允许虚拟 `agent-hub` MCP 服务。
+  2. **结构化 `HandoffGate` 人工交接门控（`packages/orchestrator/src/handoff-gate.ts`, `router.ts`, `handoffs.repo.ts`, `handoffs.routes.ts`）**：
+     - 每次跨 Agent 交接均在来源消息挂载结构化 `handoff_card`；当发送方启用 `handoffRequiresApproval` 时进入 `pending_approval` 挂起等待，可通过 `POST /api/handoffs/:handoffId/resolve` 确认、编辑下棒指令或拒绝交接。
+     - `HandoffGate.abortAll()` 与 `ChatOrchestrator.abortAll()` 联动，服务重启时自动中止遗留未完成交接记录。
+  3. **Claude & Codex 按会话 MCP 注入（`packages/adapters/src/mcp-config.ts`, `claude-adapter.ts`, `codex-adapter.ts`, `workbuddy-adapter.ts`）**：
+     - 提取公共临时 MCP 配置辅助函数 `writeTempMcpConfigFile`/`cleanupTempFile` 供 WorkBuddy 与 Claude Code 复用；Claude 通过 `--mcp-config <tmp> --strict-mcp-config` 隔离注入，Codex 通过 `-c mcp_servers.<name>.*` 按回合注入。
+  4. **前端交接审批卡、顶部急停与 `maxHops` 设置（`HandoffCard.tsx`, `MessageBubble.tsx`, `ChatView.tsx`, `RightPanel.tsx`, `useAppStore.ts`, `api.ts`）**：
+     - 新增 `HandoffCard`（待审批支持编辑指令与放行/拒绝，其他状态支持折叠展开）；在 `ChatView` 顶栏新增实时「急停」按钮，在群聊右侧「成员与插件」面板新增 `maxHops`（2/3/5/8/10 轮）选择器。
+     - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含 `@weagent/mcp-hub` 单测与 `phase2a-mcp-handoff.test.ts` E2E 测试）。
