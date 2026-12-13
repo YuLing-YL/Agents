@@ -43,6 +43,7 @@
 | `rb-001` | `33fbe06` (`33fbe061ff343b8f5e67c1d8e2c88baf2d959db1`) | 2026-12-13 03:34:53 -0800 | Phase 0 + Phase 1 MVP 架构、本机 AI 软件扫描与免密接入、统一动态模型选择器、后台免密 Gemini 与默认静默引擎收敛 | 已推送至 `origin` |
 | `rb-002` | `f163d8b` (`f163d8bf0067bd74202b08666950f8d13c5b31ed`) | 2026-12-13 03:47:10 -0800 | 拆分「选择模型」与「推理强度」独立按键（通讯录默认值 + 聊天框按会话覆写），支持全引擎推理强度透传与动态能力联动 | 已推送至 `origin` |
 | `rb-003` | `b6ef4a9` (`b6ef4a9115f0ea905884ade975154cd41f05c9fd`) | 2026-12-13 04:13:59 -0800 | 修复 DeepSeek Harness 临时 patch 缺少必填 `provider` 启动失败问题并补齐可选 `DEEPSEEK_API_KEY` 入口；为 WorkBuddy CLI 显式注入 `CODEBUDDY_CONFIG_DIR` 与 `/login` 引导 | 已推送至 `origin` |
+| `rb-004` | `f395264` (`f39526491e2d65d1cbbbc147ef67cb53369d4c5d`) | 2026-12-13 04:31:52 -0800 | 修正 WorkBuddy CLI 优先探测独立版 `codebuddy`、移除强制覆盖 `CODEBUDDY_CONFIG_DIR` 的问题，并给出官方 `@tencent-ai/codebuddy-code` 一键登录引导 | 已推送至 `origin` |
 
 ---
 
@@ -111,3 +112,20 @@
   2. **修复 WorkBuddy CLI 配置目录与授权引导（`workbuddy-adapter.ts`）**：
      - 新增 `buildWorkBuddyEnv()`，在启动 WorkBuddy CLI 时自动注入 `CODEBUDDY_CONFIG_DIR=$HOME/.workbuddy`。
      - 细化 `Authentication required` 错误引导，提供桌面端与 CLI 登录态分离说明及一步式 `/login` 终端授权命令。
+
+---
+
+### `rb-004` — `f395264` (2026-12-13 04:31:52 -0800)
+
+- **完整 Commit Hash**: `f39526491e2d65d1cbbbc147ef67cb53369d4c5d`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-004` 或 `git checkout f395264`
+  - 回退：`git reset --hard rb-004` 或 `git reset --hard f395264`
+- **提交范围**: 3 个文件修改（`packages/adapters`）
+- **变更内容摘要**:
+  1. **优先解析独立完整版 `codebuddy` CLI（`workbuddy-adapter.ts`, `discovery.ts`）**：
+     - 发现 `WorkBuddy.app` 内置的 `codebuddy-lite-wb.mjs` 为仅支持 `-p` 的无交互（Headless-only）裁剪包，无法交互执行 `/login`。
+     - 新增 `resolveWorkBuddyCliPath()` 并调整 `scanLocalAiSoftware()` 探测顺序，优先检测并使用独立版 `codebuddy` CLI，未安装时回退至 `codebuddy-lite-wb.mjs`。
+  2. **保留默认 CLI 登录配置目录与更新引导文案（`workbuddy-adapter.ts`）**：
+     - 移除 `buildWorkBuddyEnv()` 对 `CODEBUDDY_CONFIG_DIR` 的强制覆写（避免屏蔽 `~/.codebuddy` 中的官方 CLI 登录态）。
+     - 更新授权错误提示，引导通过 `npm install -g @tencent-ai/codebuddy-code && codebuddy` 完成浏览器授权。
