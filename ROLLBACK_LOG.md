@@ -46,6 +46,7 @@
 | `rb-004` | `f395264` (`f39526491e2d65d1cbbbc147ef67cb53369d4c5d`) | 2026-12-13 04:31:52 -0800 | 修正 WorkBuddy CLI 优先探测独立版 `codebuddy`、移除强制覆盖 `CODEBUDDY_CONFIG_DIR` 的问题，并给出官方 `@tencent-ai/codebuddy-code` 一键登录引导 | 已推送至 `origin` |
 | `rb-005` | `f92ba57` (`f92ba57d05076d6a58c964ac0417006465fa3d75`) | 2026-12-13 04:53:27 -0800 | 将 `GET /api/health` 改为非阻塞缓存模式防止探活超时，优化前端首屏启动链路并新增 `Failed to fetch` 中文提示与 Daemon 断线重连横幅 | 已推送至 `origin` |
 | `rb-006` | `06295d2` (`06295d212fab79340f2a4c1140a290db55478456`) | 2026-12-13 05:04:27 -0800 | 修复群聊多 `@` 顺序接力与并发竞争错乱、精准传递前一棒真实回复上下文（含首次 CLI 会话）、新增群聊成员 `@` 自动接力与 `maxHops` 防循环保护及按需「正在思考...」动态显示 | 已推送至 `origin` |
+| `rb-007` | `e3f9c4c` (`e3f9c4c5f2f211c40b607f0927b615ff8bac05a2`) | 2026-12-13 05:19:42 -0800 | Phase 2 前结构梳理与死代码清理：移除废弃路由/状态与死分支、合并 Daemon 校验 Schema、拆分 `ContactsView` 子组件、修正种子数据与 `gemini` CLI 发现文案 | 已推送至 `origin` |
 
 ---
 
@@ -168,3 +169,23 @@
      - 注入 `<group_chat_rules>` 群聊协同规则，防止 Agent 在本机终端执行 `which`/`ps` 试探其他成员 CLI。
   3. **按需思考动效优化（`apps/web/src/features/chat/MessageBubble.tsx`）**：
      - 优化 `ThinkingBlockView` 与空占位气泡状态文案：仅在真正轮到该 Agent 生成思考内容时显示绿圈加载动效与 `正在思考...`，输出正文或完成后切换为可折叠的 `思考过程`。
+
+---
+
+### `rb-007` — `e3f9c4c` (2026-12-13 05:19:42 -0800)
+
+- **完整 Commit Hash**: `e3f9c4c5f2f211c40b607f0927b615ff8bac05a2`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-007` 或 `git checkout e3f9c4c`
+  - 回退：`git reset --hard rb-007` 或 `git reset --hard e3f9c4c`
+- **提交范围**: 14 个文件修改/新增（`packages/shared`, `packages/storage`, `packages/adapters`, `apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **清理废弃接口、状态与类型（`@weagent/shared`, `@weagent/daemon`, `@weagent/web`）**：
+     - 移除仅保留兼容的旧路由 `GET /api/providers/antigravity/models`、`api.listAntigravityModels()`、未使用的 `useAppStore.agyModels` 状态，以及 `protocol.ts` 中未被引用的 `ReopenExternalHandoffRequest` 与 `AgentProfileDTO`。
+  2. **去重 Daemon Zod 校验定义（`apps/daemon/src/routes/schemas.ts`）**：
+     - 抽取共享枚举校验文件 `schemas.ts`，消除 `agents.routes.ts`、`chats.routes.ts` 与 `health.routes.ts` 中重复的 `providerEnum` / `tierEnum` / `reasoningEffortEnum` 等定义。
+  3. **模块化拆分 `ContactsView.tsx`（1,340 行 → 4 个职责清晰组件）**：
+     - 拆分为 `ContactListSidebar.tsx`、`ModelEffortSection.tsx`、`ProviderConfigSection.tsx` 与主容器 `ContactsView.tsx`，并移除 `installedReadySoftware` 渲染中的不可达 `isBridge` 死分支。
+  4. **规范化种子数据、发现说明与测试隔离（`seed.ts`, `discovery.ts`, `adapters.test.ts`）**：
+     - 将初始 `seed.ts` 中的 Antigravity 示例改为标准基础模型 `gemini-4-neon` + `reasoningEffort: 'high'`。
+     - 更新 `gemini_cli` 发现提示为准确说明（个人账号已由 Google 迁移至 Antigravity 或 AI Studio API Key），并为 Claude / Gemini 发现模型补充 `supportedEfforts` 元数据；为 `scanLocalAiSoftware` 新增 `isolatedScan` 选项保证单元测试不受宿主机全局 CLI 干扰。
