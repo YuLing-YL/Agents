@@ -5,6 +5,8 @@ import type {
   ChatSummary,
   ExternalHandoffCardBlock,
   ExternalHandoffStatus,
+  HandoffCardBlock,
+  HandoffStatus,
   Message,
   ToolCallBlock,
 } from './models.js';
@@ -115,6 +117,24 @@ export type UnifiedEvent =
       messageId: string;
       handoffId: string;
       status: ExternalHandoffStatus;
+    }
+  | {
+      type: 'handoff_created';
+      runId: string;
+      chatId: string;
+      agentProfileId: string;
+      messageId: string;
+      handoff: HandoffCardBlock;
+    }
+  | {
+      type: 'handoff_resolved';
+      runId: string;
+      chatId: string;
+      agentProfileId: string;
+      messageId: string;
+      handoffId: string;
+      status: HandoffStatus;
+      nextPrompt?: string;
     }
   | {
       type: 'message_created';

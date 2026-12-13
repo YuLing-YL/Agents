@@ -21,6 +21,7 @@ import type {
   ProviderType,
   ResolveApprovalRequest,
   ResolveExternalHandoffRequest,
+  ResolveHandoffRequest,
   SaveArtifactRequest,
   SendMessageRequest,
   SetAgentPluginsRequest,
@@ -205,6 +206,13 @@ export const api = {
     request<{ ok: boolean }>(`/api/approvals/${approvalId}/resolve`, {
       method: 'POST',
       body: JSON.stringify({ decision }),
+    }),
+
+  // Handoffs
+  resolveHandoff: (handoffId: string, data: ResolveHandoffRequest) =>
+    request<{ ok: boolean }>(`/api/handoffs/${handoffId}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(data),
     }),
 
   // Local AI Discovery & External Desktop Bridge

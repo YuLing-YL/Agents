@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   FolderOpen,
+  OctagonX,
   PanelRightClose,
   PanelRightOpen,
   Users,
@@ -18,6 +19,7 @@ export function ChatView() {
     activeChatId,
     messagesByChat,
     projects,
+    runningRunsByChat,
     rightPanelOpen,
     setRightPanelOpen,
     refreshChats,
@@ -27,6 +29,19 @@ export function ChatView() {
   } = useAppStore();
 
   const chat = chats.find((c) => c.id === activeChatId) || null;
+  const totalRunning = Object.values(runningRunsByChat).reduce(
+    (acc, ids) => acc + ids.length,
+    0,
+  );
+
+  const handleHeaderAbortAll = async () => {
+    try {
+      const res = await api.abortAll();
+      pushToast(`已急停终止 ${res.count} 个运行中任务`, 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '急停失败', 'error');
+    }
+  };
   const messages = chat ? messagesByChat[chat.id] || [] : [];
 
   const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
@@ -221,6 +236,17 @@ export function ChatView() {
             )}
           </div>
         </div>
+
+        {totalRunning > 0 && (
+          <button
+            onClick={() => void handleHeaderAbortAll()}
+            className="mr-1.5 inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700 cursor-pointer app-no-drag"
+            title={`急停中止全部 ${totalRunning} 个进行中任务`}
+          >
+            <OctagonX className="h-3.5 w-3.5" />
+            <span>急停 ({totalRunning})</span>
+          </button>
+        )}
 
         <button
           onClick={() => setRightPanelOpen(!rightPanelOpen)}

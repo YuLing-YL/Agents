@@ -21,6 +21,7 @@ import { api } from '../../lib/api';
 import { useAppStore } from '../../stores/useAppStore';
 import { ApprovalCard } from '../cards/ApprovalCard';
 import { ExternalHandoffCard } from '../cards/ExternalHandoffCard';
+import { HandoffCard } from '../cards/HandoffCard';
 import { ToolCallCard } from '../cards/ToolCallCard';
 
 function ThinkingBlockView({
@@ -246,6 +247,9 @@ export function MessageBubble({
             }
             if (block.type === 'approval_card') {
               return <ApprovalCard key={block.approvalId} block={block} />;
+            }
+            if (block.type === 'handoff_card') {
+              return <HandoffCard key={block.handoffId} block={block} />;
             }
             if (block.type === 'external_handoff_card') {
               return (

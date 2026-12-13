@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +8,6 @@ import type {
   PermissionTier,
   ProviderModelOption,
   ReasoningEffort,
-  ResolvedMcpServer,
   ToolCallBlock,
 } from '@weagent/shared';
 import type {
@@ -18,6 +16,7 @@ import type {
   AgentAdapter,
 } from '../base.js';
 import { runDetachedCliProcess } from '../cli-process.js';
+import { cleanupTempFile, writeTempMcpConfigFile } from '../mcp-config.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -165,26 +164,6 @@ function mapTierToWorkBuddyMode(tier: PermissionTier): string {
   }
 }
 
-function formatMcpConfigJson(servers: ResolvedMcpServer[]): string {
-  const mcpServers: Record<string, unknown> = {};
-  for (const s of servers) {
-    if (s.transport === 'http') {
-      mcpServers[s.name] = {
-        type: 'http',
-        url: s.url,
-        headers: s.headers,
-      };
-    } else {
-      mcpServers[s.name] = {
-        command: s.command,
-        args: s.args || [],
-        env: s.env,
-      };
-    }
-  }
-  return JSON.stringify({ mcpServers }, null, 2);
-}
-
 export function resolveWorkBuddyCliPath(
   customPath?: string,
   homeDir = os.homedir(),
@@ -260,14 +239,9 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
 
     let tmpMcpPath: string | null = null;
     if (ctx.resolvedPlugins.mcpServers.length > 0) {
-      tmpMcpPath = path.join(
-        os.tmpdir(),
-        `weagent-wb-mcp-${crypto.randomUUID().slice(0, 8)}.json`,
-      );
-      fs.writeFileSync(
-        tmpMcpPath,
-        formatMcpConfigJson(ctx.resolvedPlugins.mcpServers),
-        { mode: 0o600 },
+      tmpMcpPath = writeTempMcpConfigFile(
+        'weagent-wb-mcp-',
+        ctx.resolvedPlugins.mcpServers,
       );
       args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
     }
@@ -397,13 +371,7 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
     } finally {
       ctx.signal.removeEventListener('abort', onAbort);
       this.activeControllers.delete(ctx.runId);
-      if (tmpMcpPath && fs.existsSync(tmpMcpPath)) {
-        try {
-          fs.unlinkSync(tmpMcpPath);
-        } catch {
-          // ignore
-        }
-      }
+      cleanupTempFile(tmpMcpPath);
     }
   }
 

@@ -204,6 +204,41 @@ export function buildCodexExecArgs(ctx: AdapterRunContext): string[] {
   if (effort && effort !== 'default') {
     args.push('-c', `model_reasoning_effort=${effort}`);
   }
+  for (const s of ctx.resolvedPlugins.mcpServers) {
+    const safeName = s.name.replace(/[^a-zA-Z0-9_]/g, '_');
+    if (s.transport === 'http' && s.url) {
+      args.push('-c', `mcp_servers.${safeName}.url=${JSON.stringify(s.url)}`);
+      if (s.headers) {
+        for (const [hk, hv] of Object.entries(s.headers)) {
+          const safeHeaderKey = hk.replace(/[^a-zA-Z0-9_-]/g, '_');
+          args.push(
+            '-c',
+            `mcp_servers.${safeName}.http_headers.${safeHeaderKey}=${JSON.stringify(hv)}`,
+          );
+        }
+      }
+    } else if (s.transport === 'stdio' && s.command) {
+      args.push(
+        '-c',
+        `mcp_servers.${safeName}.command=${JSON.stringify(s.command)}`,
+      );
+      if (s.args && s.args.length > 0) {
+        args.push(
+          '-c',
+          `mcp_servers.${safeName}.args=${JSON.stringify(s.args)}`,
+        );
+      }
+      if (s.env) {
+        for (const [ek, ev] of Object.entries(s.env)) {
+          const safeEnvKey = ek.replace(/[^a-zA-Z0-9_]/g, '_');
+          args.push(
+            '-c',
+            `mcp_servers.${safeName}.env.${safeEnvKey}=${JSON.stringify(ev)}`,
+          );
+        }
+      }
+    }
+  }
   args.push(fullPrompt);
   return args;
 }

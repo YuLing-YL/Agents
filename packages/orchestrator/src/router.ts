@@ -7,6 +7,7 @@ import {
   type ChatMember,
   type ChatSummary,
   type ForwardMessageRequest,
+  type HandoffStatus,
   type MemberActivityState,
   type Message,
   type MessageBlock,
@@ -15,6 +16,7 @@ import {
   type ToolCallBlock,
   type UnifiedEvent,
 } from '@weagent/shared';
+import type { AgentHubToolDeps } from '@weagent/mcp-hub';
 import type { Repositories, SecretStore } from '@weagent/storage';
 import { resolveAgentPluginsForSession } from '@weagent/plugin-host';
 import type { AdapterRegistry } from '@weagent/adapters';
@@ -30,6 +32,7 @@ import {
   findAutoHandoffTargets,
   findOrderedMentions,
 } from './group-routing.js';
+import { HandoffGate } from './handoff-gate.js';
 import { ProjectWriteLock } from './worktree.js';
 
 export type EventListener = (event: UnifiedEvent) => void;
@@ -49,13 +52,33 @@ interface TurnExecutionOutcome {
   finalText: string;
 }
 
+interface QueuedStructuredHandoff {
+  toAgentId: string;
+  summary: string;
+  artifactIds: string[];
+  nextPrompt: string;
+}
+
+interface PipelineStepHandoff extends HandoffTurnContext {
+  fromAgentId: string;
+  fromRunId: string;
+  fromRequiresApproval: boolean;
+  summary: string;
+}
+
 export class ChatOrchestrator {
   private readonly listeners = new Set<EventListener>();
   private readonly activeRuns = new Map<string, ActiveRun>();
   private readonly abortedPipelines = new Set<string>();
+  private readonly structuredHandoffsByRun = new Map<
+    string,
+    QueuedStructuredHandoff[]
+  >();
   private readonly writeLock = new ProjectWriteLock();
+  private agentHubBaseUrl: string | null = null;
   readonly approvalGate = new ApprovalGate();
   readonly externalHandoffGate = new ExternalHandoffGate();
+  readonly handoffGate = new HandoffGate();
 
   constructor(
     private readonly repos: Repositories,
@@ -63,6 +86,137 @@ export class ChatOrchestrator {
     private readonly adapters: AdapterRegistry,
     private readonly dataDir: string,
   ) {}
+
+  setAgentHubBaseUrl(url: string): void {
+    this.agentHubBaseUrl = url.replace(/\/+$/, '');
+  }
+
+  getMcpHubDeps(): AgentHubToolDeps {
+    return {
+      getChatMembers: (chatId) => this.repos.chats.getMembers(chatId),
+      scheduleHandoff: (input) => {
+        const members = this.repos.chats.getMembers(input.chatId);
+        const target =
+          members.find((m) => m.agentProfileId === input.toAgentId) ||
+          members.find(
+            (m) =>
+              m.profile?.name?.toLowerCase() ===
+              input.toAgentId.trim().toLowerCase(),
+          );
+        if (!target || !target.profile) {
+          return {
+            accepted: false,
+            toAgentId: input.toAgentId,
+            toAgentName: input.toAgentId,
+            requiresApproval: false,
+            message: `目标成员不存在于当前会话中: ${input.toAgentId}`,
+          };
+        }
+        if (target.agentProfileId === input.fromAgentId) {
+          return {
+            accepted: false,
+            toAgentId: target.agentProfileId,
+            toAgentName: target.profile.name,
+            requiresApproval: false,
+            message: '不能将任务交接给自己',
+          };
+        }
+
+        let targetRunId = input.runId;
+        if (!targetRunId) {
+          for (const run of this.activeRuns.values()) {
+            if (
+              run.chatId === input.chatId &&
+              run.agentProfileId === input.fromAgentId
+            ) {
+              targetRunId = run.runId;
+              break;
+            }
+          }
+        }
+        if (!targetRunId) {
+          return {
+            accepted: false,
+            toAgentId: target.agentProfileId,
+            toAgentName: target.profile.name,
+            requiresApproval: false,
+            message: '未找到正在执行的发送方回合，无法挂接结构化交接',
+          };
+        }
+
+        const list = this.structuredHandoffsByRun.get(targetRunId) || [];
+        list.push({
+          toAgentId: target.agentProfileId,
+          summary: input.summary,
+          artifactIds: input.artifactIds,
+          nextPrompt: input.nextPrompt,
+        });
+        this.structuredHandoffsByRun.set(targetRunId, list);
+
+        const sender = members.find(
+          (m) => m.agentProfileId === input.fromAgentId,
+        )?.profile;
+        return {
+          accepted: true,
+          toAgentId: target.agentProfileId,
+          toAgentName: target.profile.name,
+          requiresApproval: Boolean(sender?.handoffRequiresApproval),
+          message: `已登记交接目标「${target.profile.name}」，本轮结束后立即执行交接流程。`,
+        };
+      },
+      postMessage: (input) => {
+        const chat = this.repos.chats.getSummaryById(input.chatId);
+        const blocks: MessageBlock[] = [];
+        for (const aid of input.artifactIds) {
+          const art = this.repos.artifacts.getById(aid);
+          if (art) {
+            blocks.push({
+              type: 'artifact_ref',
+              artifactId: art.id,
+              artifactType: art.type,
+              title: art.title,
+            });
+          }
+        }
+        blocks.push({ type: 'text', text: input.content });
+
+        const msg = this.repos.messages.create({
+          chatId: input.chatId,
+          senderType: 'agent',
+          senderAgentId: input.senderAgentId,
+          blocks,
+          status: 'done',
+        });
+        this.repos.chats.touch(input.chatId);
+        this.emit({ type: 'message_created', chatId: input.chatId, message: msg });
+        if (chat) {
+          const updated = this.repos.chats.getSummaryById(chat.id);
+          if (updated) this.emit({ type: 'chat_updated', chat: updated });
+        }
+        return { messageId: msg.id, createdAt: msg.createdAt };
+      },
+      listProjectArtifacts: (chatId, limit = 20) => {
+        const chat = this.repos.chats.getSummaryById(chatId);
+        if (!chat) return [];
+        const items = chat.projectId
+          ? this.repos.artifacts.listByProject(chat.projectId)
+          : this.repos.artifacts.listByChat(chatId);
+        return items.slice(0, limit);
+      },
+      readArtifact: (chatId, artifactId) => {
+        const chat = this.repos.chats.getSummaryById(chatId);
+        const art = this.repos.artifacts.getById(artifactId);
+        if (!chat || !art) return null;
+        if (
+          art.sourceChatId !== chatId &&
+          (!chat.projectId || art.projectId !== chat.projectId)
+        ) {
+          return null;
+        }
+        return art;
+      },
+    };
+  }
 
   onEvent(listener: EventListener): () => void {
     this.listeners.add(listener);
@@ -469,15 +623,95 @@ export class ChatOrchestrator {
     return { ok: true, artifact };
   }
 
+  private updateHandoffCardOnMessage(
+    messageId: string,
+    handoffId: string,
+    status: HandoffStatus,
+    nextPrompt?: string,
+  ): void {
+    const msg = this.repos.messages.getById(messageId);
+    if (!msg) return;
+    const updatedBlocks = msg.blocks.map((b) =>
+      b.type === 'handoff_card' && b.handoffId === handoffId
+        ? {
+            ...b,
+            status,
+            ...(nextPrompt !== undefined ? { nextPrompt } : {}),
+            ...(status !== 'running' && status !== 'pending_approval'
+              ? { resolvedAt: Date.now() }
+              : {}),
+          }
+        : b,
+    );
+    this.repos.messages.updateBlocksAndStatus(msg.id, updatedBlocks);
+  }
+
+  async resolveHandoff(
+    handoffId: string,
+    decision: 'approved' | 'rejected',
+    editedPrompt?: string,
+  ): Promise<boolean> {
+    const res = this.handoffGate.resolveHandoff(
+      handoffId,
+      decision,
+      editedPrompt,
+    );
+    if (!res.found || !res.entry) return false;
+
+    const nextStatus: HandoffStatus =
+      decision === 'approved' ? 'running' : 'rejected';
+    const cleanPrompt =
+      editedPrompt !== undefined && editedPrompt.trim()
+        ? editedPrompt.trim()
+        : undefined;
+
+    this.repos.handoffs.updateStatusAndPrompt(handoffId, nextStatus, cleanPrompt);
+    this.updateHandoffCardOnMessage(
+      res.entry.messageId,
+      handoffId,
+      nextStatus,
+      cleanPrompt,
+    );
+
+    this.emit({
+      type: 'handoff_resolved',
+      runId: res.entry.runId,
+      chatId: res.entry.chatId,
+      agentProfileId: res.entry.fromAgentId,
+      messageId: res.entry.messageId,
+      handoffId,
+      status: nextStatus,
+      nextPrompt: cleanPrompt,
+    });
+    return true;
+  }
+
   async abortRun(runId: string): Promise<boolean> {
     const active = this.activeRuns.get(runId);
     if (!active) return false;
     if (active.pipelineId) {
       this.abortedPipelines.add(active.pipelineId);
+      const abortedHandoffs = this.handoffGate.abortByPipelineId(
+        active.pipelineId,
+      );
+      for (const h of abortedHandoffs) {
+        this.repos.handoffs.updateStatusAndPrompt(h.handoffId, 'aborted');
+        this.updateHandoffCardOnMessage(h.messageId, h.handoffId, 'aborted');
+        this.emit({
+          type: 'handoff_resolved',
+          runId: h.runId,
+          chatId: h.chatId,
+          agentProfileId: h.fromAgentId,
+          messageId: h.messageId,
+          handoffId: h.handoffId,
+          status: 'aborted',
+        });
+      }
     }
     active.controller.abort();
     this.approvalGate.abortByRunId(runId);
     this.externalHandoffGate.abortByRunId(runId);
+    this.handoffGate.abortByRunId(runId);
 
     const member = this.repos.chats.getMember(
       active.chatId,
@@ -495,7 +729,24 @@ export class ChatOrchestrator {
   async abortAll(): Promise<number> {
     const runIds = Array.from(this.activeRuns.keys());
     await Promise.all(runIds.map((id) => this.abortRun(id)));
-    return runIds.length;
+    const abortedHandoffs = this.handoffGate.abortAll();
+    for (const h of abortedHandoffs) {
+      if (h.pipelineId) {
+        this.abortedPipelines.add(h.pipelineId);
+      }
+      this.repos.handoffs.updateStatusAndPrompt(h.handoffId, 'aborted');
+      this.updateHandoffCardOnMessage(h.messageId, h.handoffId, 'aborted');
+      this.emit({
+        type: 'handoff_resolved',
+        runId: h.runId,
+        chatId: h.chatId,
+        agentProfileId: h.fromAgentId,
+        messageId: h.messageId,
+        handoffId: h.handoffId,
+        status: 'aborted',
+      });
+    }
+    return runIds.length + abortedHandoffs.length;
   }
 
   private setMemberStatus(
@@ -539,34 +790,82 @@ export class ChatOrchestrator {
 
       const freshChat =
         this.repos.chats.getSummaryById(params.chat.id) || params.chat;
-      const autoTargets = findAutoHandoffTargets(
-        outcome.finalText,
-        params.member.agentProfileId,
-        freshChat.members,
-      ).filter((t) => !params.skipInitialBatchIds.has(t.agentProfileId));
+      const structuredList =
+        this.structuredHandoffsByRun.get(params.runId) || [];
+      this.structuredHandoffsByRun.delete(params.runId);
 
-      if (autoTargets.length === 0) return;
-
+      const nextQueue: Array<{
+        member: ChatMember;
+        handoffFrom?: PipelineStepHandoff;
+      }> = [];
       const senderName = params.member.profile.name;
+      const senderApproval = Boolean(
+        params.member.profile.handoffRequiresApproval,
+      );
+
+      if (structuredList.length > 0) {
+        for (const item of structuredList) {
+          const targetMember = freshChat.members.find(
+            (m) => m.agentProfileId === item.toAgentId,
+          );
+          if (targetMember && !params.skipInitialBatchIds.has(item.toAgentId)) {
+            nextQueue.push({
+              member: targetMember,
+              handoffFrom: {
+                fromAgentId: params.member.agentProfileId,
+                fromAgentName: senderName,
+                fromRunId: params.runId,
+                fromRequiresApproval: senderApproval,
+                fromText: outcome.finalText,
+                fromMessageId: outcome.message?.id,
+                summary: item.summary,
+                nextPrompt: item.nextPrompt,
+                artifactIds: item.artifactIds,
+                originalUserRequest: params.originalUserRequest,
+              },
+            });
+          }
+        }
+      } else {
+        const autoTargets = findAutoHandoffTargets(
+          outcome.finalText,
+          params.member.agentProfileId,
+          freshChat.members,
+        ).filter((t) => !params.skipInitialBatchIds.has(t.agentProfileId));
+
+        for (const t of autoTargets) {
+          nextQueue.push({
+            member: t,
+            handoffFrom: {
+              fromAgentId: params.member.agentProfileId,
+              fromAgentName: senderName,
+              fromRunId: params.runId,
+              fromRequiresApproval: senderApproval,
+              fromText: outcome.finalText,
+              fromMessageId: outcome.message?.id,
+              summary:
+                outcome.finalText.trim().slice(0, 120) || '自动 @提及 接力交接',
+              artifactIds: [],
+              originalUserRequest: params.originalUserRequest,
+            },
+          });
+        }
+      }
+
+      if (nextQueue.length === 0) return;
+
       await this.runSequentialPipeline({
         pipelineId,
         firstRunId: '',
         chat: freshChat,
         userMessage: params.userMessage,
         quotedArtifacts: params.quotedArtifacts,
-        queue: autoTargets.map((t) => ({
-          member: t,
-          handoffFrom: {
-            fromAgentName: senderName,
-            fromText: outcome.finalText,
-            fromMessageId: outcome.message?.id,
-            originalUserRequest: params.originalUserRequest,
-          },
-        })),
+        queue: nextQueue,
         originalUserRequest: params.originalUserRequest,
         startingHopIndex: 1,
       });
     } finally {
+      this.structuredHandoffsByRun.delete(params.runId);
       this.abortedPipelines.delete(pipelineId);
     }
   }
@@ -577,7 +876,7 @@ export class ChatOrchestrator {
     chat: ChatSummary;
     userMessage: Message;
     quotedArtifacts: Artifact[];
-    queue: Array<{ member: ChatMember; handoffFrom?: HandoffTurnContext }>;
+    queue: Array<{ member: ChatMember; handoffFrom?: PipelineStepHandoff }>;
     originalUserRequest: string;
     startingHopIndex: number;
   }): Promise<void> {
@@ -621,6 +920,45 @@ export class ChatOrchestrator {
           break;
         }
 
+        // Handoff gate + HandoffCard creation for every handoff transition (hopIndex >= 2)
+        let activeHandoffId: string | null = null;
+        if (current.handoffFrom && current.handoffFrom.fromMessageId) {
+          const created = this.handoffGate.createAndAwaitHandoff({
+            runId: current.handoffFrom.fromRunId,
+            pipelineId: params.pipelineId,
+            chatId: freshChat.id,
+            fromAgentId: current.handoffFrom.fromAgentId,
+            fromAgentName: current.handoffFrom.fromAgentName,
+            toAgentId: freshMember.agentProfileId,
+            toAgentName: freshMember.profile.name,
+            messageId: current.handoffFrom.fromMessageId,
+            hopIndex,
+            summary: current.handoffFrom.summary,
+            nextPrompt:
+              current.handoffFrom.nextPrompt ||
+              current.handoffFrom.originalUserRequest,
+            artifactIds: current.handoffFrom.artifactIds || [],
+            requiresApproval: current.handoffFrom.fromRequiresApproval,
+            handoffsRepo: this.repos.handoffs,
+            messagesRepo: this.repos.messages,
+            emit: (ev) => this.emit(ev),
+          });
+          activeHandoffId = created.handoffId;
+
+          if (created.decisionPromise) {
+            const decision = await created.decisionPromise;
+            if (
+              decision.action === 'rejected' ||
+              this.abortedPipelines.has(params.pipelineId)
+            ) {
+              break;
+            }
+            if (decision.editedPrompt?.trim()) {
+              current.handoffFrom.nextPrompt = decision.editedPrompt.trim();
+            }
+          }
+        }
+
         const runId = isFirst
           ? params.firstRunId
           : `run_${crypto.randomUUID().slice(0, 10)}`;
@@ -631,6 +969,11 @@ export class ChatOrchestrator {
           ? [nextTargetName]
           : undefined;
 
+        const handoffArtifactIds = current.handoffFrom?.artifactIds || [];
+        const extraArtifacts = handoffArtifactIds
+          .map((aid) => this.repos.artifacts.getById(aid))
+          .filter((a): a is Artifact => a !== null);
+
         const outcome = await this.executeAgentTurn({
           runId,
           pipelineId: params.pipelineId,
@@ -639,28 +982,93 @@ export class ChatOrchestrator {
           agentProfile: freshMember.profile,
           userMessage: params.userMessage,
           quotedArtifacts: params.quotedArtifacts,
+          extraArtifacts,
           handoffContext: current.handoffFrom,
           pipelineNextTargetNames,
         });
+
+        if (activeHandoffId && current.handoffFrom?.fromMessageId) {
+          const finalHandoffStatus: HandoffStatus =
+            outcome.status === 'done' ? 'completed' : 'aborted';
+          this.repos.handoffs.updateStatusAndPrompt(
+            activeHandoffId,
+            finalHandoffStatus,
+          );
+          this.updateHandoffCardOnMessage(
+            current.handoffFrom.fromMessageId,
+            activeHandoffId,
+            finalHandoffStatus,
+          );
+          this.emit({
+            type: 'handoff_resolved',
+            runId: current.handoffFrom.fromRunId,
+            chatId: freshChat.id,
+            agentProfileId: current.handoffFrom.fromAgentId,
+            messageId: current.handoffFrom.fromMessageId,
+            handoffId: activeHandoffId,
+            status: finalHandoffStatus,
+          });
+        }
 
         if (
           this.abortedPipelines.has(params.pipelineId) ||
           outcome.status !== 'done'
         ) {
+          this.structuredHandoffsByRun.delete(runId);
           break;
         }
 
         const latestChat =
           this.repos.chats.getSummaryById(params.chat.id) || freshChat;
+        const structuredList = this.structuredHandoffsByRun.get(runId) || [];
+        this.structuredHandoffsByRun.delete(runId);
+
+        const senderRequiresApproval = Boolean(
+          freshMember.profile.handoffRequiresApproval,
+        );
 
         if (queue.length > 0) {
-          // Pass this step's real output directly to the next planned member (never double-trigger!)
+          // If the planned next target matches an explicit MCP handoff_task, enrich it with summary & artifacts
+          const matchingStructured = structuredList.find(
+            (s) => s.toAgentId === queue[0].member.agentProfileId,
+          );
           queue[0].handoffFrom = {
+            fromAgentId: freshMember.agentProfileId,
             fromAgentName: freshMember.profile.name,
+            fromRunId: runId,
+            fromRequiresApproval: senderRequiresApproval,
             fromText: outcome.finalText,
             fromMessageId: outcome.message?.id,
+            summary:
+              matchingStructured?.summary ||
+              outcome.finalText.trim().slice(0, 120) ||
+              '阶段输出已交接',
+            nextPrompt: matchingStructured?.nextPrompt,
+            artifactIds: matchingStructured?.artifactIds || [],
             originalUserRequest: params.originalUserRequest,
           };
+        } else if (structuredList.length > 0) {
+          for (const item of structuredList) {
+            const target = latestChat.members.find(
+              (m) => m.agentProfileId === item.toAgentId,
+            );
+            if (!target) continue;
+            queue.push({
+              member: target,
+              handoffFrom: {
+                fromAgentId: freshMember.agentProfileId,
+                fromAgentName: freshMember.profile.name,
+                fromRunId: runId,
+                fromRequiresApproval: senderRequiresApproval,
+                fromText: outcome.finalText,
+                fromMessageId: outcome.message?.id,
+                summary: item.summary,
+                nextPrompt: item.nextPrompt,
+                artifactIds: item.artifactIds,
+                originalUserRequest: params.originalUserRequest,
+              },
+            });
+          }
         } else {
           // Check if the finished agent explicitly @mentioned another member to auto-handoff
           const autoTargets = findAutoHandoffTargets(
@@ -668,37 +1076,23 @@ export class ChatOrchestrator {
             freshMember.agentProfileId,
             latestChat.members,
           );
-          if (autoTargets.length > 0) {
-            if (hopIndex >= latestChat.maxHops) {
-              const sysMsg = this.repos.messages.create({
-                chatId: latestChat.id,
-                senderType: 'system',
-                blocks: [
-                  {
-                    type: 'text',
-                    text: `已达到群聊最大自动接力轮次（${latestChat.maxHops} 轮），已自动暂停接力以防死循环。`,
-                  },
-                ],
-                status: 'done',
-              });
-              this.emit({
-                type: 'message_created',
-                chatId: latestChat.id,
-                message: sysMsg,
-              });
-              break;
-            }
-            for (const target of autoTargets) {
-              queue.push({
-                member: target,
-                handoffFrom: {
-                  fromAgentName: freshMember.profile.name,
-                  fromText: outcome.finalText,
-                  fromMessageId: outcome.message?.id,
-                  originalUserRequest: params.originalUserRequest,
-                },
-              });
-            }
+          for (const target of autoTargets) {
+            queue.push({
+              member: target,
+              handoffFrom: {
+                fromAgentId: freshMember.agentProfileId,
+                fromAgentName: freshMember.profile.name,
+                fromRunId: runId,
+                fromRequiresApproval: senderRequiresApproval,
+                fromText: outcome.finalText,
+                fromMessageId: outcome.message?.id,
+                summary:
+                  outcome.finalText.trim().slice(0, 120) ||
+                  '自动 @提及 接力交接',
+                artifactIds: [],
+                originalUserRequest: params.originalUserRequest,
+              },
+            });
           }
         }
       }
@@ -715,6 +1109,7 @@ export class ChatOrchestrator {
     agentProfile: AgentProfile;
     userMessage: Message;
     quotedArtifacts: Artifact[];
+    extraArtifacts?: Artifact[];
     handoffContext?: HandoffTurnContext;
     pipelineNextTargetNames?: string[];
   }): Promise<TurnExecutionOutcome> {
@@ -726,6 +1121,7 @@ export class ChatOrchestrator {
       agentProfile,
       userMessage,
       quotedArtifacts,
+      extraArtifacts,
       handoffContext,
       pipelineNextTargetNames,
     } = params;
@@ -830,12 +1226,19 @@ export class ChatOrchestrator {
       const adapter = this.adapters.get(effectiveProfile.providerType);
       const chatMessages = this.repos.messages.listByChat(chat.id);
 
+      const mergedArtifacts = [
+        ...quotedArtifacts,
+        ...(extraArtifacts || []).filter(
+          (ea) => !quotedArtifacts.some((qa) => qa.id === ea.id),
+        ),
+      ];
+
       const { prompt, history } = buildAgentPromptAndHistory({
         chat: freshChat,
         member: freshMember,
         agentProfile: effectiveProfile,
         userMessage,
-        quotedArtifacts,
+        quotedArtifacts: mergedArtifacts,
         chatMessages,
         isStatefulSession: adapter.isStatefulSession,
         excludeMessageId: assistantMsg.id,
@@ -851,6 +1254,25 @@ export class ChatOrchestrator {
         secretStore: this.secretStore,
         dataDir: this.dataDir,
       });
+
+      if (freshChat.type === 'group' && this.agentHubBaseUrl) {
+        const hubUrl = new URL('/mcp/agent-hub', this.agentHubBaseUrl);
+        hubUrl.searchParams.set('chatId', chat.id);
+        hubUrl.searchParams.set('agentId', effectiveProfile.id);
+        if (!adapter.isStatefulSession) {
+          hubUrl.searchParams.set('runId', runId);
+        }
+        if (!resolvedPlugins.mcpServers.some((s) => s.name === 'agent-hub')) {
+          resolvedPlugins.mcpServers.push({
+            pluginId: 'builtin_agent_hub',
+            name: 'agent-hub',
+            trustPolicy: 'always_allow',
+            transport: 'http',
+            url: hubUrl.toString(),
+          });
+          resolvedPlugins.fingerprint = `${resolvedPlugins.fingerprint}_hub`;
+        }
+      }
 
       const cwd = freshChat.project?.rootPath || os.homedir();
       const apiKey = this.repos.agents.getApiKey(effectiveProfile.id);

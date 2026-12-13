@@ -319,7 +319,9 @@ describe('Phase 1 Acceptance Criteria (Daemon E2E)', () => {
     const capturedPluginsByAgent = new Map<string, { mcp: string[]; skills: string }>();
     const mockAgy = new MockAgentAdapter('antigravity', true, async (ctx) => {
       capturedPluginsByAgent.set(ctx.agentProfile.id, {
-        mcp: ctx.resolvedPlugins.mcpServers.map((m) => m.name),
+        mcp: ctx.resolvedPlugins.mcpServers
+          .filter((m) => m.pluginId !== 'builtin_agent_hub')
+          .map((m) => m.name),
         skills: ctx.resolvedPlugins.skillsPromptAppend,
       });
       return { externalSessionId: `s_${ctx.agentProfile.id}`, finalText: 'ok' };

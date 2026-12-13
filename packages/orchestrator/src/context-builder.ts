@@ -39,6 +39,9 @@ export interface HandoffTurnContext {
   fromAgentName: string;
   fromText: string;
   fromMessageId?: string;
+  summary?: string;
+  nextPrompt?: string;
+  artifactIds?: string[];
   originalUserRequest: string;
 }
 
@@ -85,8 +88,10 @@ export function buildAgentPromptAndHistory(params: {
   const handoffBlock = handoffContext
     ? [
         `<original_user_request>\n${handoffContext.originalUserRequest}\n</original_user_request>`,
-        `<handoff_from_collaborator from="${handoffContext.fromAgentName}">\n${handoffContext.fromText}\n</handoff_from_collaborator>`,
-        `请直接基于上方「${handoffContext.fromAgentName}」刚刚发出的实际内容完成属于你（${agentProfile.name}）的任务，严禁自己重新编造或篡改对方发来的内容。如果到这里已经完成用户的需求，请直接输出最终结果，不要再 @ 其他成员以免循环触发。`,
+        `<handoff_from_collaborator from="${handoffContext.fromAgentName}">\n${handoffContext.summary ? `[交接摘要]: ${handoffContext.summary}\n\n` : ''}${handoffContext.fromText}\n</handoff_from_collaborator>`,
+        handoffContext.nextPrompt
+          ? `<handoff_instruction>\n${handoffContext.nextPrompt}\n</handoff_instruction>\n请严格结合上方「${handoffContext.fromAgentName}」的交接内容与指令执行任务。如果到此已完成用户的需求，请直接输出最终结果，不要再 @ 其他成员或重复调用 handoff_task。`
+          : `请直接基于上方「${handoffContext.fromAgentName}」刚刚发出的实际内容完成属于你（${agentProfile.name}）的任务，严禁自己重新编造或篡改对方发来的内容。如果到这里已经完成用户的需求，请直接输出最终结果，不要再 @ 其他成员以免循环触发。`,
       ].join('\n\n')
     : '';
 

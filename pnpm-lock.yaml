@@ -209,6 +209,9 @@ importers:
       '@weagent/adapters':
         specifier: workspace:*
         version: link:../../packages/adapters
+      '@weagent/mcp-hub':
+        specifier: workspace:*
+        version: link:../../packages/mcp-hub
       '@weagent/orchestrator':
         specifier: workspace:*
         version: link:../../packages/orchestrator
@@ -327,11 +330,30 @@ importers:
         specifier: ^3.1.3
         version: 3.2.7(@types/debug@4.1.13)(@types/node@26.6.11)(jiti@2.7.0)(lightningcss@1.33.0)(supports-color@8.1.1)(tsx@4.23.15)
 
+  packages/mcp-hub:
+    dependencies:
+      '@weagent/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
+    devDependencies:
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.3
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@26.6.11)(jiti@2.7.0)(lightningcss@1.33.0)(supports-color@8.1.1)(tsx@4.23.15)
+
   packages/orchestrator:
     dependencies:
       '@weagent/adapters':
         specifier: workspace:*
         version: link:../adapters
+      '@weagent/mcp-hub':
+        specifier: workspace:*
+        version: link:../mcp-hub
       '@weagent/plugin-host':
         specifier: workspace:*
         version: link:../plugin-host

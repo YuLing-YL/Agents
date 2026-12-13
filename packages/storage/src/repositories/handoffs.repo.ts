@@ -30,11 +30,30 @@ function mapRow(row: typeof handoffs.$inferSelect): Handoff {
 export class HandoffsRepository {
   constructor(private readonly handle: WeAgentDbHandle) {}
 
+  getById(id: string): Handoff | null {
+    const row = this.handle.db
+      .select()
+      .from(handoffs)
+      .where(eq(handoffs.id, id))
+      .get();
+    return row ? mapRow(row) : null;
+  }
+
   listByRun(runId: string): Handoff[] {
     const rows = this.handle.db
       .select()
       .from(handoffs)
       .where(eq(handoffs.runId, runId))
+      .orderBy(desc(handoffs.createdAt))
+      .all();
+    return rows.map(mapRow);
+  }
+
+  listByChat(chatId: string): Handoff[] {
+    const rows = this.handle.db
+      .select()
+      .from(handoffs)
+      .where(eq(handoffs.sourceChatId, chatId))
       .orderBy(desc(handoffs.createdAt))
       .all();
     return rows.map(mapRow);
@@ -61,5 +80,32 @@ export class HandoffsRepository {
       })
       .run();
     return { ...input, id, createdAt };
+  }
+
+  updateStatusAndPrompt(
+    id: string,
+    status: HandoffStatus,
+    prompt?: string,
+  ): Handoff | null {
+    const existing = this.getById(id);
+    if (!existing) return null;
+    this.handle.db
+      .update(handoffs)
+      .set({
+        status,
+        prompt: prompt !== undefined ? prompt : existing.prompt,
+      })
+      .where(eq(handoffs.id, id))
+      .run();
+    return this.getById(id);
+  }
+
+  abortStalePendingHandoffs(): number {
+    const res = this.handle.db
+      .update(handoffs)
+      .set({ status: 'aborted' })
+      .where(eq(handoffs.status, 'pending_approval'))
+      .run();
+    return res.changes;
   }
 }

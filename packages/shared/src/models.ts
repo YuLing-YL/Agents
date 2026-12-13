@@ -208,8 +208,14 @@ export interface HandoffCardBlock {
   handoffId: string;
   fromAgentId: string;
   toAgentId: string;
+  fromAgentName?: string;
+  toAgentName?: string;
   summary: string;
+  nextPrompt?: string;
+  artifactIds?: string[];
+  hopIndex?: number;
   status: HandoffStatus;
+  resolvedAt?: number;
 }
 
 export interface ArtifactRefBlock {

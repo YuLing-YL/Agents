@@ -113,18 +113,20 @@ export function buildGroupAwarenessBlock(
   chat: ChatSummary,
 ): string {
   const memberList = chat.members
-    .map((m) => m.profile?.name)
+    .map((m) =>
+      m.profile?.name ? `${m.profile.name}(id=${m.agentProfileId})` : '',
+    )
     .filter(Boolean)
     .join('、');
 
   return [
     '<group_chat_rules>',
     `你正在 WeAgent 多成员群聊「${chat.title}」中协作。`,
-    `你的群昵称是：${agentProfile.name}`,
+    `你的群昵称是：${agentProfile.name} (id=${agentProfile.id})`,
     `群内全部成员：${memberList || agentProfile.name}`,
     '1. 群聊成员通过本聊天界面直接对话与接力，严禁在本地终端执行 which / ps / cli 等命令试图直接启动或探测其他成员对应的软件。',
     '2. 请只完成属于你自己的部分，直接输出内容，不要代替其他成员提前作答。',
-    '3. 仅当需要把后续任务正式交接给群内某位成员时，在回复中使用 `@成员名`；若你的任务是直接答复用户或作为接力终点，请不要再 `@其他成员`。',
+    '3. 若环境已挂载 `agent-hub` MCP 工具，可通过 `list_chat_members`、`list_project_artifacts`、`read_artifact`、`post_message`、`handoff_task` 进行结构化交接；或在正文中用 `@成员名` 指派下一棒。若你的任务是最终回答，请不要再调用 `handoff_task` 或 `@其他成员`。',
     '</group_chat_rules>',
   ].join('\n');
 }

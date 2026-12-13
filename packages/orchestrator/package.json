@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@weagent/adapters": "workspace:*",
+    "@weagent/mcp-hub": "workspace:*",
     "@weagent/plugin-host": "workspace:*",
     "@weagent/shared": "workspace:*",
     "@weagent/storage": "workspace:*"

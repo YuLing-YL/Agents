@@ -151,6 +151,16 @@ export function RightPanel() {
     pushToast(`会话权限上限已调整为「${PERMISSION_TIER_LABELS[ceiling]}」`, 'success');
   };
 
+  const handleMaxHopsChange = async (maxHops: number) => {
+    try {
+      await api.updateChat(chat.id, { maxHops });
+      await refreshChats();
+      pushToast(`群聊最大自动接力轮次已调整为 ${maxHops} 轮`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '设置更新失败', 'error');
+    }
+  };
+
   const handleAddMember = async () => {
     if (!addMemberId) return;
     try {
@@ -402,6 +412,38 @@ export function RightPanel() {
                 ))}
               </select>
             </div>
+
+            {/* Max Hops for Group Chat */}
+            {chat.type === 'group' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between font-semibold">
+                  <span>最大自动接力轮次（maxHops）</span>
+                  <span
+                    className="text-[11px] font-normal"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    防死循环上限
+                  </span>
+                </div>
+                <select
+                  value={chat.maxHops}
+                  onChange={(e) =>
+                    void handleMaxHopsChange(Number(e.target.value))
+                  }
+                  className="w-full rounded-lg border px-2.5 py-1.5 outline-none"
+                  style={{
+                    background: 'var(--bg-input)',
+                    borderColor: 'var(--border-color)',
+                  }}
+                >
+                  {[2, 3, 5, 8, 10].map((n) => (
+                    <option key={n} value={n}>
+                      最多 {n} 轮{n === 5 ? '（默认）' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Add Member in Group */}
             {chat.type === 'group' && availableToAdd.length > 0 && (

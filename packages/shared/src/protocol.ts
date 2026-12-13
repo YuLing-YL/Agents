@@ -127,6 +127,11 @@ export interface ResolveApprovalRequest {
   decision: 'approved' | 'rejected';
 }
 
+export interface ResolveHandoffRequest {
+  decision: 'approved' | 'rejected';
+  editedPrompt?: string;
+}
+
 export interface CreatePluginRequest {
   name: string;
   version?: string;

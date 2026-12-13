@@ -16,7 +16,9 @@ import { registerApprovalRoutes } from './routes/approvals.routes.js';
 import { registerArtifactRoutes } from './routes/artifacts.routes.js';
 import { registerChatRoutes } from './routes/chats.routes.js';
 import { registerDiscoveryRoutes } from './routes/discovery.routes.js';
+import { registerHandoffRoutes } from './routes/handoffs.routes.js';
 import { registerHealthRoutes } from './routes/health.routes.js';
+import { registerMcpHubRoutes } from './routes/mcp-hub.routes.js';
 import { registerMessageRoutes } from './routes/messages.routes.js';
 import { registerPluginRoutes } from './routes/plugins.routes.js';
 import { registerProjectRoutes } from './routes/projects.routes.js';
@@ -45,6 +47,7 @@ export async function createDaemonServer(
     seedInitialDataIfEmpty(repos);
   }
   repos.messages.abortStaleStreamingMessages();
+  repos.handoffs.abortStalePendingHandoffs();
 
   const adapters = new AdapterRegistry(options.customAdapters);
   const orchestrator = new ChatOrchestrator(
@@ -118,15 +121,19 @@ export async function createDaemonServer(
   await registerChatRoutes(app, ctx);
   await registerMessageRoutes(app, ctx);
   await registerApprovalRoutes(app, ctx);
+  await registerHandoffRoutes(app, ctx);
   await registerArtifactRoutes(app, ctx);
   await registerPluginRoutes(app, ctx);
   await registerDiscoveryRoutes(app, ctx);
+  await registerMcpHubRoutes(app, ctx);
 
   return {
     app,
     ctx,
     start: async (port = 4789, host = '127.0.0.1') => {
-      return app.listen({ port, host });
+      const address = await app.listen({ port, host });
+      orchestrator.setAgentHubBaseUrl(address);
+      return address;
     },
     stop: async () => {
       unsubscribe();

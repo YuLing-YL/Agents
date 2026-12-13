@@ -684,6 +684,46 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
+    if (event.type === 'handoff_created') {
+      updateMessage(event.chatId, event.messageId, (msg) => {
+        const exists = msg.blocks.some(
+          (b) => b.type === 'handoff_card' && b.handoffId === event.handoff.handoffId,
+        );
+        return {
+          ...msg,
+          blocks: exists
+            ? msg.blocks.map((b) =>
+                b.type === 'handoff_card' && b.handoffId === event.handoff.handoffId
+                  ? event.handoff
+                  : b,
+              )
+            : [...msg.blocks, event.handoff],
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'handoff_resolved') {
+      updateMessage(event.chatId, event.messageId, (msg) => ({
+        ...msg,
+        blocks: msg.blocks.map((b) =>
+          b.type === 'handoff_card' && b.handoffId === event.handoffId
+            ? {
+                ...b,
+                status: event.status,
+                ...(event.nextPrompt !== undefined
+                  ? { nextPrompt: event.nextPrompt }
+                  : {}),
+                ...(event.status !== 'running' && event.status !== 'pending_approval'
+                  ? { resolvedAt: Date.now() }
+                  : {}),
+              }
+            : b,
+        ),
+      }));
+      return;
+    }
+
     if (
       event.type === 'message_completed' ||
       event.type === 'run_error' ||

@@ -270,7 +270,15 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
       history: [],
       apiKey: null,
       resolvedPlugins: {
-        mcpServers: [],
+        mcpServers: [
+          {
+            pluginId: 'builtin_agent_hub',
+            name: 'agent-hub',
+            trustPolicy: 'always_allow',
+            transport: 'http',
+            url: 'http://127.0.0.1:4789/mcp/agent-hub?chatId=chat_1&agentId=agent_1',
+          },
+        ],
         skillsPromptAppend: '',
         fingerprint: 'none',
       },
@@ -283,6 +291,9 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
     expect(args).toContain('gpt-5.6-terra');
     expect(args).toContain('-c');
     expect(args).toContain('model_reasoning_effort=xhigh');
+    expect(args).toContain(
+      'mcp_servers.agent_hub.url="http://127.0.0.1:4789/mcp/agent-hub?chatId=chat_1&agentId=agent_1"',
+    );
   });
 
   it('always emits required provider in DSH model patch YAML and sets WorkBuddy config dir', () => {

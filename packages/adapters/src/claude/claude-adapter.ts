@@ -7,6 +7,7 @@ import type {
   AgentAdapter,
 } from '../base.js';
 import { runDetachedCliProcess } from '../cli-process.js';
+import { cleanupTempFile, writeTempMcpConfigFile } from '../mcp-config.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -126,6 +127,15 @@ export class ClaudeCliAdapter implements AgentAdapter {
       args.push('--append-system-prompt', sysAppend);
     }
 
+    let tmpMcpPath: string | null = null;
+    if (ctx.resolvedPlugins.mcpServers.length > 0) {
+      tmpMcpPath = writeTempMcpConfigFile(
+        'weagent-claude-mcp-',
+        ctx.resolvedPlugins.mcpServers,
+      );
+      args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
+    }
+
     const linkedCtrl = new AbortController();
     const onAbort = () => linkedCtrl.abort();
     ctx.signal.addEventListener('abort', onAbort, { once: true });
@@ -227,6 +237,7 @@ export class ClaudeCliAdapter implements AgentAdapter {
     } finally {
       ctx.signal.removeEventListener('abort', onAbort);
       this.activeControllers.delete(ctx.runId);
+      cleanupTempFile(tmpMcpPath);
     }
   }
 
