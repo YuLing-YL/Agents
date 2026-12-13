@@ -45,6 +45,7 @@
 | `rb-003` | `b6ef4a9` (`b6ef4a9115f0ea905884ade975154cd41f05c9fd`) | 2026-12-13 04:13:59 -0800 | 修复 DeepSeek Harness 临时 patch 缺少必填 `provider` 启动失败问题并补齐可选 `DEEPSEEK_API_KEY` 入口；为 WorkBuddy CLI 显式注入 `CODEBUDDY_CONFIG_DIR` 与 `/login` 引导 | 已推送至 `origin` |
 | `rb-004` | `f395264` (`f39526491e2d65d1cbbbc147ef67cb53369d4c5d`) | 2026-12-13 04:31:52 -0800 | 修正 WorkBuddy CLI 优先探测独立版 `codebuddy`、移除强制覆盖 `CODEBUDDY_CONFIG_DIR` 的问题，并给出官方 `@tencent-ai/codebuddy-code` 一键登录引导 | 已推送至 `origin` |
 | `rb-005` | `f92ba57` (`f92ba57d05076d6a58c964ac0417006465fa3d75`) | 2026-12-13 04:53:27 -0800 | 将 `GET /api/health` 改为非阻塞缓存模式防止探活超时，优化前端首屏启动链路并新增 `Failed to fetch` 中文提示与 Daemon 断线重连横幅 | 已推送至 `origin` |
+| `rb-006` | `06295d2` (`06295d212fab79340f2a4c1140a290db55478456`) | 2026-12-13 05:04:27 -0800 | 修复群聊多 `@` 顺序接力与并发竞争错乱、精准传递前一棒真实回复上下文（含首次 CLI 会话）、新增群聊成员 `@` 自动接力与 `maxHops` 防循环保护及按需「正在思考...」动态显示 | 已推送至 `origin` |
 
 ---
 
@@ -147,3 +148,23 @@
      - 为统一 API 客户端捕获网络异常，将其转为明确的中文诊断提示（含 Daemon 地址与 `pnpm dev` 重启提示）。
      - 将 `bootstrap()` 拆分为核心列表秒级加载 + 模型与本机扫描异步补全。
      - 当 `daemonConnected` 为 `false` 时在页面顶部展示断线提醒与“重试连接”按钮。
+
+---
+
+### `rb-006` — `06295d2` (2026-12-13 05:04:27 -0800)
+
+- **完整 Commit Hash**: `06295d212fab79340f2a4c1140a290db55478456`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-006` 或 `git checkout 06295d2`
+  - 回退：`git reset --hard rb-006` 或 `git reset --hard 06295d2`
+- **提交范围**: 7 个文件修改/新增（`packages/orchestrator`, `apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **群聊有序调度与接力识别（`packages/orchestrator/src/group-routing.ts`, `router.ts`）**：
+     - 严格按 `@成员名` 在消息文本中的**出现顺序**（而非入群顺序）解析目标成员。
+     - 智能区分**串行接力**（如 `@A 出个谜语然后发给@B 回答`、`@A ... -> @B ...`）与**并行提问**（如 `@A @B 分别回答`、`@A 和 @B`）：串行模式下等上一棒彻底完成后再创建下一棒气泡并启动思考，杜绝先后倒置与同时占位思考。
+     - 支持 Agent 回复中主动 `@其他成员` 触发自动接力（跳过已在串行队列中的下一棒避免重复触发），受群聊 `maxHops` 上限与急停中断保护。
+  2. **上下文与群聊认知注入修复（`packages/orchestrator/src/context-builder.ts`）**：
+     - 修复 `createdAt <= userMessage.createdAt` 误过滤第一棒完成消息的缺陷，并在首次 CLI 会话中将历史与前一棒 `<handoff_from_collaborator>` 原文直接注入 `prompt`，确保下一棒 Agent 收到的是前一棒的真实回复。
+     - 注入 `<group_chat_rules>` 群聊协同规则，防止 Agent 在本机终端执行 `which`/`ps` 试探其他成员 CLI。
+  3. **按需思考动效优化（`apps/web/src/features/chat/MessageBubble.tsx`）**：
+     - 优化 `ThinkingBlockView` 与空占位气泡状态文案：仅在真正轮到该 Agent 生成思考内容时显示绿圈加载动效与 `正在思考...`，输出正文或完成后切换为可折叠的 `思考过程`。
