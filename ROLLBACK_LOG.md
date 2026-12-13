@@ -41,6 +41,7 @@
 | 回滚编号 (Tag) | Git Commit (短 / 全) | 提交时间 | 修改摘要 | 远端同步状态 |
 | --- | --- | --- | --- | --- |
 | `rb-001` | `33fbe06` (`33fbe061ff343b8f5e67c1d8e2c88baf2d959db1`) | 2026-12-13 03:34:53 -0800 | Phase 0 + Phase 1 MVP 架构、本机 AI 软件扫描与免密接入、统一动态模型选择器、后台免密 Gemini 与默认静默引擎收敛 | 已推送至 `origin` |
+| `rb-002` | `f163d8b` (`f163d8bf0067bd74202b08666950f8d13c5b31ed`) | 2026-12-13 03:47:10 -0800 | 拆分「选择模型」与「推理强度」独立按键（通讯录默认值 + 聊天框按会话覆写），支持全引擎推理强度透传与动态能力联动 | 已推送至 `origin` |
 
 ---
 
@@ -70,3 +71,24 @@
      - 新增 `GET /api/providers/:providerType/models`，使各 Provider 均支持动态获取与选择模型。
      - 新增 `Gemini (后台免密)` 模式（复用已登录 `agy` 只读对话模式，后台执行无外部窗口弹出）。
      - 将默认“新建联系人”引擎选择器收敛为仅展示 100% 后台静默运行引擎；桌面弹窗桥接能力统一收纳于「+ 添加更多引擎 / API」入口。
+
+---
+
+### `rb-002` — `f163d8b` (2026-12-13 03:47:10 -0800)
+
+- **完整 Commit Hash**: `f163d8bf0067bd74202b08666950f8d13c5b31ed`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-002` 或 `git checkout f163d8b`
+  - 回退：`git reset --hard rb-002` 或 `git reset --hard f163d8b`
+- **提交范围**: 26 个文件修改/新增（`packages/shared`, `packages/storage`, `packages/adapters`, `packages/orchestrator`, `apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **共享模型与推理强度合并/拆分工具（`@weagent/shared`）**：
+     - 新增 `ReasoningEffort`（`default` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）与 `MemberRuntimeOverrides`，扩展 `ProviderModelOption` 携带 `supportedEfforts`、`defaultEffort`、`effortVariantIds`。
+     - 新增 `packages/shared/src/reasoning.ts`：`groupAntigravityModels()` 自动将 `agy` 带后缀变体合并为基础模型并提取支持档位；`splitModelAndEffort()`、`resolveAntigravityModelId()` 与 `reconcileEffortForModel()` 兼容旧版 ID 并自动联动可用档位。
+  2. **按会话持久隔离覆写与全引擎透传（`@weagent/storage`, `@weagent/adapters`, `@weagent/orchestrator`, `@weagent/daemon`）**：
+     - `chat_members` 表新增 `runtime_overrides_json` 列（含对存量 SQLite 数据库的 `PRAGMA table_info` 幂等迁移 `0002_member_runtime_overrides`）。
+     - 新增 `PUT /api/chats/:id/members/:agentId/runtime-overrides` 接口，在 `ChatOrchestrator` 执行前合成仅作用于当前会话成员的有效 `modelId` 与 `reasoningEffort`，不改写通讯录默认配置。
+     - 全量适配推理强度参数：`Antigravity` 自动拼接变体后缀、`Codex` 从 `~/.codex/models_cache.json` 读取支持档位并传 `-c model_reasoning_effort=...`、`WorkBuddy` 传 `--effort`、`DeepSeek Harness` 写入临时 patch `reasoningEffort`、`Claude` 传 `--effort`、`Gemini SDK` 传 `thinkingConfig.thinkingBudget`、`OpenAI 兼容` 传 `reasoning_effort`。
+  3. **前端双按键完全分离（`@weagent/web`）**：
+     - 通讯录编辑器（`ContactsView`）将「选择模型」与「默认推理强度」拆分为两个独立控件，切换模型自动联动支持的强度档位，不支持的模型自动置灰提示。
+     - 聊天输入框工具栏（`Composer`）新增两个独立按钮：「模型」与「推理强度」（多人群聊时含目标成员选择按钮），仅对当前会话成员持久生效并支持一键恢复默认。
