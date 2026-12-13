@@ -1,46 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { DaemonContext } from '../context.js';
-
-const providerEnum = z.enum([
-  'antigravity',
-  'workbuddy',
-  'deepseek_harness',
-  'doubao_cli',
-  'codex',
-  'claude',
-  'gemini',
-  'openai_compat',
-  'desktop_bridge',
-]);
-const authModeEnum = z.enum([
-  'cli',
-  'api_key',
-  'local_server',
-  'desktop_bridge',
-]);
-const presetEnum = z.enum([
-  'doubao_ark',
-  'lm_studio',
-  'ollama',
-  'deepseek_api',
-  'custom',
-]);
-const tierEnum = z.enum([
-  'read_only',
-  'ask_all_writes',
-  'ask_high_risk',
-  'full_auto',
-]);
-const reasoningEffortEnum = z.enum([
-  'default',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+import {
+  authModeEnum,
+  presetEnum,
+  providerEnum,
+  reasoningEffortEnum,
+  tierEnum,
+  trustPolicyEnum,
+} from './schemas.js';
 
 export async function registerAgentRoutes(
   app: FastifyInstance,
@@ -147,9 +115,7 @@ export async function registerAgentRoutes(
           z.object({
             pluginId: z.string().min(1),
             enabled: z.boolean(),
-            trustPolicy: z
-              .enum(['inherit', 'always_allow', 'always_ask'])
-              .optional(),
+            trustPolicy: trustPolicyEnum.optional(),
             configOverride: z.record(z.unknown()).optional(),
           }),
         ),

@@ -10,11 +10,14 @@ export function seedInitialDataIfEmpty(repos: Repositories): void {
     avatar: '开',
     kind: 'agent',
     providerType: 'antigravity',
-    modelId: 'gemini-4-neon-high',
+    modelId: 'gemini-4-neon',
     systemPrompt:
       '你是经验丰富的全栈开发工程师，擅长在本地项目工作区中编写高质量代码、运行测试并输出清晰的变更说明。',
     permissionTier: 'ask_high_risk',
     handoffRequiresApproval: false,
+    config: {
+      reasoningEffort: 'high',
+    },
   });
 
   repos.agents.create({
@@ -23,11 +26,14 @@ export function seedInitialDataIfEmpty(repos: Repositories): void {
     avatar: '审',
     kind: 'agent',
     providerType: 'antigravity',
-    modelId: 'gemini-4-neon-high',
+    modelId: 'gemini-4-neon',
     systemPrompt:
       '你是严谨的代码审查专家，专注于发现架构隐患、边界错误、并发问题与安全漏洞。严禁修改文件，只给出可执行审查建议。',
     permissionTier: 'read_only',
     handoffRequiresApproval: true,
+    config: {
+      reasoningEffort: 'high',
+    },
   });
 
   repos.agents.create({

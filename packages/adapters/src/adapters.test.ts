@@ -82,6 +82,7 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
       applicationsDir: appsDir,
       homeDir,
       skipNetworkProbes: true,
+      isolatedScan: true,
     });
 
     const wb = results.find((r) => r.id === 'workbuddy');

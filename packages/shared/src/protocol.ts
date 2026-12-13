@@ -1,7 +1,6 @@
 import type {
   AgentConfig,
   AgentKind,
-  AgentProfile,
   ArtifactType,
   ChatType,
   ConcurrencyMode,
@@ -189,14 +188,8 @@ export interface ResolveExternalHandoffRequest {
   saveAsArtifact?: boolean;
 }
 
-export interface ReopenExternalHandoffRequest {
-  handoffId: string;
-}
-
 export interface ProviderModelsResponse {
   providerType: ProviderType;
   models: ProviderModelOption[];
   fetchedAt: number;
 }
-
-export type AgentProfileDTO = AgentProfile;

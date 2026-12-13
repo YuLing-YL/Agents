@@ -19,12 +19,22 @@ export interface ScanLocalAiOptions {
   applicationsDir?: string;
   homeDir?: string;
   skipNetworkProbes?: boolean;
+  isolatedScan?: boolean;
 }
 
-async function resolveBinary(candidates: string[]): Promise<string | null> {
+async function resolveBinary(
+  candidates: string[],
+  isolatedRoots?: string[],
+): Promise<string | null> {
   for (const cand of candidates) {
     if (!cand) continue;
     if (cand.includes('/')) {
+      if (
+        isolatedRoots &&
+        !isolatedRoots.some((root) => cand.startsWith(root))
+      ) {
+        continue;
+      }
       try {
         fs.accessSync(cand, fs.constants.R_OK);
         if (cand.endsWith('.mjs') || cand.endsWith('.js')) {
@@ -36,6 +46,7 @@ async function resolveBinary(candidates: string[]): Promise<string | null> {
         continue;
       }
     }
+    if (isolatedRoots) continue;
     try {
       const { stdout } = await execFileAsync('which', [cand], { timeout: 2000 });
       const resolved = stdout.trim().split(/\r?\n/)[0];
@@ -126,6 +137,7 @@ export async function scanLocalAiSoftware(
   const homeDir = options.homeDir || os.homedir();
   const appsDir = options.applicationsDir || '/Applications';
   const skipNet = Boolean(options.skipNetworkProbes);
+  const isolatedRoots = options.isolatedScan ? [homeDir, appsDir] : undefined;
 
   const appExists = (bundleName: string): string | undefined => {
     const p = path.join(appsDir, bundleName);
@@ -144,54 +156,72 @@ export async function scanLocalAiSoftware(
     ollamaBin,
     ollamaTagsRes,
   ] = await Promise.all([
-    resolveBinary(['agy', path.join(homeDir, '.local/bin/agy')]),
-    resolveBinary([
-      'codebuddy',
-      path.join(homeDir, '.npm-global/bin/codebuddy'),
-      path.join(homeDir, '.local/bin/codebuddy'),
-      '/opt/homebrew/bin/codebuddy',
-      '/usr/local/bin/codebuddy',
-      path.join(
-        appsDir,
-        'WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs',
-      ),
-    ]),
-    resolveBinary([
-      'dsh',
-      path.join(appsDir, 'DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'),
-      path.join(homeDir, '.local/bin/dsh'),
-    ]),
-    resolveBinary([
-      'doubao',
-      path.join(homeDir, '.npm-global/bin/doubao'),
-      path.join(homeDir, '.local/bin/doubao'),
-      '/opt/homebrew/bin/doubao',
-      '/usr/local/bin/doubao',
-    ]),
-    resolveBinary([
-      'codex',
-      path.join(appsDir, 'ChatGPT.app/Contents/Resources/codex-cli/bin/codex'),
-      path.join(homeDir, '.npm-global/bin/codex'),
-      path.join(homeDir, '.local/bin/codex'),
-      '/opt/homebrew/bin/codex',
-      '/usr/local/bin/codex',
-    ]),
-    resolveBinary([
-      'claude',
-      path.join(homeDir, '.npm-global/bin/claude'),
-      path.join(homeDir, '.local/bin/claude'),
-      '/opt/homebrew/bin/claude',
-      '/usr/local/bin/claude',
-    ]),
-    resolveBinary([
-      'gemini',
-      path.join(homeDir, '.npm-global/bin/gemini'),
-      path.join(homeDir, '.local/bin/gemini'),
-      '/opt/homebrew/bin/gemini',
-      '/usr/local/bin/gemini',
-    ]),
-    resolveBinary(['lms', path.join(homeDir, '.lmstudio/bin/lms')]),
-    resolveBinary(['ollama', '/opt/homebrew/bin/ollama', '/usr/local/bin/ollama']),
+    resolveBinary(['agy', path.join(homeDir, '.local/bin/agy')], isolatedRoots),
+    resolveBinary(
+      [
+        'codebuddy',
+        path.join(homeDir, '.npm-global/bin/codebuddy'),
+        path.join(homeDir, '.local/bin/codebuddy'),
+        '/opt/homebrew/bin/codebuddy',
+        '/usr/local/bin/codebuddy',
+        path.join(
+          appsDir,
+          'WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs',
+        ),
+      ],
+      isolatedRoots,
+    ),
+    resolveBinary(
+      [
+        'dsh',
+        path.join(appsDir, 'DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'),
+        path.join(homeDir, '.local/bin/dsh'),
+      ],
+      isolatedRoots,
+    ),
+    resolveBinary(
+      [
+        'doubao',
+        path.join(homeDir, '.npm-global/bin/doubao'),
+        path.join(homeDir, '.local/bin/doubao'),
+        '/opt/homebrew/bin/doubao',
+        '/usr/local/bin/doubao',
+      ],
+      isolatedRoots,
+    ),
+    resolveBinary(
+      [
+        'codex',
+        path.join(appsDir, 'ChatGPT.app/Contents/Resources/codex-cli/bin/codex'),
+        path.join(homeDir, '.npm-global/bin/codex'),
+        path.join(homeDir, '.local/bin/codex'),
+        '/opt/homebrew/bin/codex',
+        '/usr/local/bin/codex',
+      ],
+      isolatedRoots,
+    ),
+    resolveBinary(
+      [
+        'claude',
+        path.join(homeDir, '.npm-global/bin/claude'),
+        path.join(homeDir, '.local/bin/claude'),
+        '/opt/homebrew/bin/claude',
+        '/usr/local/bin/claude',
+      ],
+      isolatedRoots,
+    ),
+    resolveBinary(
+      [
+        'gemini',
+        path.join(homeDir, '.npm-global/bin/gemini'),
+        path.join(homeDir, '.local/bin/gemini'),
+        '/opt/homebrew/bin/gemini',
+        '/usr/local/bin/gemini',
+      ],
+      isolatedRoots,
+    ),
+    resolveBinary(['lms', path.join(homeDir, '.lmstudio/bin/lms')], isolatedRoots),
+    resolveBinary(['ollama', '/opt/homebrew/bin/ollama', '/usr/local/bin/ollama'], isolatedRoots),
     skipNet
       ? Promise.resolve(null)
       : fetchJsonWithTimeout<{ models?: Array<{ name: string }> }>(
@@ -489,8 +519,18 @@ export async function scanLocalAiSoftware(
     defaultKind: 'agent',
     defaultModelId: 'claude-sonnet-4-5',
     availableModels: [
-      { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' },
-      { id: 'claude-opus-4-1', name: 'Claude Opus 4.1' },
+      {
+        id: 'claude-sonnet-4-5',
+        name: 'Claude Sonnet 4.5',
+        supportedEfforts: ['low', 'medium', 'high', 'max'],
+        defaultEffort: 'default',
+      },
+      {
+        id: 'claude-opus-4-1',
+        name: 'Claude Opus 4.1',
+        supportedEfforts: ['low', 'medium', 'high', 'max'],
+        defaultEffort: 'default',
+      },
     ],
     defaultPermissionTier: 'ask_high_risk',
     defaultSystemPrompt:
@@ -517,15 +557,26 @@ export async function scanLocalAiSoftware(
     defaultKind: 'chat',
     defaultModelId: 'gemini-2.5-pro',
     availableModels: [
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+      {
+        id: 'gemini-2.5-pro',
+        name: 'Gemini 2.5 Pro',
+        supportedEfforts: ['minimal', 'low', 'medium', 'high'],
+        defaultEffort: 'default',
+      },
+      {
+        id: 'gemini-2.5-flash',
+        name: 'Gemini 2.5 Flash',
+        supportedEfforts: ['minimal', 'low', 'medium', 'high'],
+        defaultEffort: 'default',
+      },
     ],
     defaultPermissionTier: 'read_only',
     defaultSystemPrompt: '你是 Gemini 技术顾问，回答条理清晰、直击重点。',
     statusMessage: geminiBin
-      ? `已检测到 gemini CLI${geminiVer ? ` (${geminiVer})` : ''}，可复用 Google 账号免 API Key`
-      : '未安装 gemini CLI（也可通过手动 API Key 模式使用 Gemini 官方 SDK）',
-    installHint: 'npm i -g @google/gemini-cli && gemini',
+      ? `已检测到 gemini CLI${geminiVer ? ` (${geminiVer})` : ''}；注：个人账号 Google Code Assist CLI 已迁移至 Antigravity，仅企业/GCP 账号（GOOGLE_CLOUD_PROJECT）或 GEMINI_API_KEY 可用`
+      : 'Google 已下线个人版 Gemini CLI 登录：个人账号请直接用「Gemini (后台免密)」(Antigravity) 或「Gemini 官方 SDK + AI Studio API Key」',
+    installHint:
+      '个人免密请使用「Gemini (后台免密)」，独立配额请使用「Gemini 官方 SDK」填入 AI Studio API Key',
   });
 
   // 10. Installed Desktop App Bridges (Zero API Key)

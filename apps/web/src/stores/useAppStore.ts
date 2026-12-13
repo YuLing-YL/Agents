@@ -32,7 +32,6 @@ interface AppState {
   theme: 'light' | 'dark';
   daemonConnected: boolean;
   health: HealthResponse | null;
-  agyModels: Array<{ id: string; name: string }>;
   activeNav: NavTab;
   rightPanelOpen: boolean;
   rightTab: RightTab;
@@ -117,7 +116,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   theme: savedTheme,
   daemonConnected: false,
   health: null,
-  agyModels: [],
   activeNav: 'chats',
   rightPanelOpen: true,
   rightTab: 'artifacts',
@@ -206,11 +204,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       void Promise.all([
-        api.listAntigravityModels().catch(() => ({ models: [] })),
+        api.listProviderModels('antigravity').catch(() => ({
+          providerType: 'antigravity' as const,
+          models: [],
+          fetchedAt: Date.now(),
+        })),
         api.discoverLocalAi().catch(() => ({ scannedAt: Date.now(), items: [] })),
       ]).then(([modelsRes, discRes]) => {
         set((s) => ({
-          agyModels: modelsRes.models,
           discoveredSoftware: discRes.items,
           modelsByProvider: {
             ...s.modelsByProvider,

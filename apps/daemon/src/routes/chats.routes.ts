@@ -2,22 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { cleanupSessionRuntimeDir } from '@weagent/plugin-host';
 import type { DaemonContext } from '../context.js';
-
-const tierEnum = z.enum([
-  'read_only',
-  'ask_all_writes',
-  'ask_high_risk',
-  'full_auto',
-]);
-const reasoningEffortEnum = z.enum([
-  'default',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+import { reasoningEffortEnum, tierEnum } from './schemas.js';
 
 export async function registerChatRoutes(
   app: FastifyInstance,

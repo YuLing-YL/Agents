@@ -1,20 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import type { AdapterHealth, HealthResponse, ProviderType } from '@weagent/shared';
 import type { DaemonContext } from '../context.js';
+import { providerEnum } from './schemas.js';
 
 const HEALTH_CACHE_TTL_MS = 60_000;
-
-const VALID_PROVIDERS = new Set<string>([
-  'antigravity',
-  'workbuddy',
-  'deepseek_harness',
-  'doubao_cli',
-  'codex',
-  'claude',
-  'gemini',
-  'openai_compat',
-  'desktop_bridge',
-]);
 
 export async function registerHealthRoutes(
   app: FastifyInstance,
@@ -66,22 +55,20 @@ export async function registerHealthRoutes(
     return { providers };
   });
 
-  app.get('/api/providers/antigravity/models', async () => {
-    return { models: await ctx.adapters.listAntigravityModels() };
-  });
-
   app.get<{ Params: { providerType: string } }>(
     '/api/providers/:providerType/models',
     async (req, reply) => {
-      const { providerType } = req.params;
-      if (!VALID_PROVIDERS.has(providerType)) {
-        return reply.code(400).send({ error: `未知引擎类型: ${providerType}` });
+      const parsed = providerEnum.safeParse(req.params.providerType);
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send({ error: `未知引擎类型: ${req.params.providerType}` });
       }
       const models = await ctx.adapters.listModelsForProvider(
-        providerType as ProviderType,
+        parsed.data as ProviderType,
       );
       return {
-        providerType: providerType as ProviderType,
+        providerType: parsed.data as ProviderType,
         models,
         fetchedAt: Date.now(),
       };

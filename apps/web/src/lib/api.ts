@@ -62,10 +62,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<HealthResponse>('/api/health'),
-  listAntigravityModels: () =>
-    request<{ models: Array<{ id: string; name: string }> }>(
-      '/api/providers/antigravity/models',
-    ),
   listProviderModels: (providerType: ProviderType) =>
     request<ProviderModelsResponse>(
       `/api/providers/${providerType}/models`,
