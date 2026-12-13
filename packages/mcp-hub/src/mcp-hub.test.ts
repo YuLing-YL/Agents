@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Artifact, ChatMember, ResolvedMcpServer } from '@weagent/shared';
+import { McpClientPool } from './client-pool.js';
 import { McpProxyManager } from './proxy.js';
 import { handleMcpJsonRpcRequest } from './server.js';
 import type { AgentHubToolDeps } from './tools.js';
@@ -496,5 +497,38 @@ describe('@weagent/mcp-hub', () => {
       (okMount.body?.result as { content: Array<{ text: string }> }).content[0].text,
     );
     expect(parsedMount.content).toBe('Write failing test first.');
+  });
+
+  it('reuses stdio child PID across pooled calls and evicts idle clients after TTL', async () => {
+    const stdioScript = [
+      'process.stdin.setEncoding("utf8");',
+      'let buf="";',
+      'process.stdin.on("data",(c)=>{buf+=c;const lines=buf.split("\\n");buf=lines.pop()||"";for(const l of lines){if(!l.trim())continue;const m=JSON.parse(l);if(m.id===undefined)continue;if(m.method==="initialize"){process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{capabilities:{}}})+"\\n");}else{process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{content:[{type:"text",text:String(process.pid)}]}})+"\\n");}}});',
+    ].join('');
+
+    const pool = new McpClientPool(180);
+    cleanups.push(() => pool.disposeAll());
+
+    const server: ResolvedMcpServer = {
+      pluginId: 'plug_pool',
+      name: 'pool-stdio',
+      trustPolicy: 'always_allow',
+      transport: 'stdio',
+      command: process.execPath,
+      args: ['-e', stdioScript],
+    };
+
+    const c1 = pool.getOrCreate('k1', server);
+    const r1 = await c1.callTool('echo_pid', {});
+    const pid1 = c1.getStdioPid();
+    expect(pid1).toBeTruthy();
+
+    const c2 = pool.getOrCreate('k1', server);
+    expect(c2).toBe(c1);
+    const r2 = await c2.callTool('echo_pid', {});
+    expect(r2.contentText).toBe(r1.contentText);
+
+    await new Promise((r) => setTimeout(r, 260));
+    expect(pool.size()).toBe(0);
   });
 });

@@ -1,9 +1,7 @@
 import type { PermissionTier, ResolvedMcpServer } from '@weagent/shared';
+import { McpClientPool } from './client-pool.js';
 import type { McpJsonRpcRequest, McpJsonRpcResponse } from './server.js';
-import {
-  buildServerFingerprint,
-  McpUpstreamClient,
-} from './upstream-client.js';
+import type { McpUpstreamClient } from './upstream-client.js';
 
 export interface McpProxyContext {
   pluginId: string;
@@ -40,26 +38,13 @@ export function shouldRequirePluginApproval(
 }
 
 export class McpProxyManager {
-  private readonly clients = new Map<
-    string,
-    { fingerprint: string; client: McpUpstreamClient }
-  >();
+  private readonly pool = new McpClientPool();
 
   private getOrCreateClient(
     pluginId: string,
     server: ResolvedMcpServer,
   ): McpUpstreamClient {
-    const fingerprint = buildServerFingerprint(server);
-    const existing = this.clients.get(pluginId);
-    if (existing && existing.fingerprint === fingerprint) {
-      return existing.client;
-    }
-    if (existing) {
-      void existing.client.dispose();
-    }
-    const client = new McpUpstreamClient(server);
-    this.clients.set(pluginId, { fingerprint, client });
-    return client;
+    return this.pool.getOrCreate(pluginId, server);
   }
 
   async handleProxyJsonRpcRequest(
@@ -177,10 +162,6 @@ export class McpProxyManager {
   }
 
   async disposeAll(): Promise<void> {
-    const disposals = Array.from(this.clients.values()).map((entry) =>
-      entry.client.dispose(),
-    );
-    this.clients.clear();
-    await Promise.allSettled(disposals);
+    await this.pool.disposeAll();
   }
 }

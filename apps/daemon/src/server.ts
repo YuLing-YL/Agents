@@ -150,6 +150,7 @@ export async function createDaemonServer(
       }
       clients.clear();
       await orchestrator.abortAll();
+      await orchestrator.dispose();
       await proxyManager.disposeAll();
       await adapters.disposeAll();
       await app.close();

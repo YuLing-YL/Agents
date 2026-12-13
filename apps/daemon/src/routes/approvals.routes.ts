@@ -10,7 +10,7 @@ export async function registerApprovalRoutes(
     '/api/approvals/:approvalId/resolve',
     async (req, reply) => {
       const schema = z.object({
-        decision: z.enum(['approved', 'rejected']),
+        decision: z.enum(['approved', 'approved_for_session', 'rejected']),
       });
       const body = schema.parse(req.body);
       const ok = await ctx.orchestrator.resolveApproval(

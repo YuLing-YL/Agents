@@ -321,30 +321,30 @@ $$\text{effective\_tier} = \min(\text{agent.permission\_tier},\ \text{chat.permi
 
 ## 7. 分阶段实施目标与验收清单
 
-### Phase 0：环境准备与 Monorepo 脚手架
+### Phase 0：环境准备与 Monorepo 脚手架（已完成 `rb-001`）
 **阶段目标**：搭建可编译、可启动、前后端类型共享的工程骨架与数据库基线。
 
 - **关键交付项**：
-  - [ ] 安装 `pnpm`，初始化 `pnpm-workspace.yaml` 与 `turbo.json`
-  - [ ] 建立 `packages/shared`，定义 `UnifiedEvent`、权限枚举、`plugins.ts` 契约、DTO 与核心模型类型
-  - [ ] 建立 `packages/storage`，完成 SQLite (WAL) + Drizzle 9 张表 Schema（含 `plugins` 与 `agent_plugin_bindings`）与初始迁移脚本
-  - [ ] 搭建 `apps/daemon`（Fastify + WebSocket 健康检查与基础 CRUD 路由）
-  - [ ] 搭建 `apps/web`（React + Vite + Tailwind 类微信三栏布局静态骨架）与 `apps/desktop`（Electron 拉起并托管本地 Daemon）
+  - [x] 安装 `pnpm`，初始化 `pnpm-workspace.yaml` 与 `turbo.json`
+  - [x] 建立 `packages/shared`，定义 `UnifiedEvent`、权限枚举、`plugins.ts` 契约、DTO 与核心模型类型
+  - [x] 建立 `packages/storage`，完成 SQLite (WAL) + Drizzle 9 张表 Schema（含 `plugins` 与 `agent_plugin_bindings`）与初始迁移脚本
+  - [x] 搭建 `apps/daemon`（Fastify + WebSocket 健康检查与基础 CRUD 路由）
+  - [x] 搭建 `apps/web`（React + Vite + Tailwind 类微信三栏布局静态骨架）与 `apps/desktop`（Electron 拉起并托管本地 Daemon）
 - **验收标准（Acceptance Criteria）**：
   - 执行一键开发启动命令后，Electron 窗口正常弹出，状态栏显示本地 Daemon 已连接且 WebSocket 心跳正常；SQLite 自动建表成功。
 
 ---
 
-### Phase 1：MVP 闭环 — 类微信界面 + 双层实例模型 + 首批双通道接入
-**阶段目标**：跑通“多窗口并行对话 + 同一引擎多实例隔离 + Antigravity 与纯 Chat 对话 + 同项目产物共享”。
+### Phase 1：MVP 闭环 — 类微信界面 + 双层实例模型 + 首批双通道接入（已完成 `rb-001` ~ `rb-007`）
+**阶段目标**：跑通“多窗口并行对话 + 同一引擎多实例隔离 + 本地 AI 软件免密扫描接入 + 同项目产物共享”。
 
 - **关键交付项**：
-  - [ ] **通讯录与多实例创建**：支持基于 `Antigravity`、`Gemini`、`OpenAI 兼容 Chat` 创建多个不同名字/人设/权限的 `AgentProfile`
-  - [ ] **适配器接入（第一批）**：实现 `Antigravity`（`agy acp` / `stream-json`）、`Gemini`（SDK/CLI）与 `OpenAI 兼容 Chat` 适配器，完成 `UnifiedEvent` 流式输出归一化
-  - [ ] **类微信单聊与群聊**：左栏未读角标与运行状态动画；中栏流式气泡、思考过程与工具调用折叠卡片；支持群聊 `@提及` 补全与基础路由
-  - [ ] **双维隔离验证**：同一 `AgentProfile` 在两个绑定不同或相同目录的对话中各自保留独立 `external_session_id`；同群内可拉入两个不同人设的同源实例
-  - [ ] **项目目录绑定与共享产物库**：对话绑定本地 `project_id`，右栏展示当前项目目录与跨对话共享的 `Project Artifact Library`；消息气泡支持“一键引用/转发给指定 Agent”
-  - [ ] **插件注入基础能力（第一批）**：上线 `packages/plugin-host` 基础实现，支持通过 JSON 表单/本地目录添加插件及一键导入本机 `agy` MCP/Skills；支持按 `AgentProfile` 勾选增删并在启动时动态隔离注入，且支持单会话内临时开关覆写
+  - [x] **通讯录与多实例创建**：支持基于 `Antigravity`、`WorkBuddy`、`DeepSeek Harness`、`Doubao CLI`、`Claude`、`Codex`、`Gemini`、`OpenAI 兼容 Chat` 创建多个不同名字/人设/权限的 `AgentProfile`；支持本机 AI 软件自动扫描发现与免密一键添加、分离的模型选择器与推理强度选择器
+  - [x] **适配器接入（第一批）**：实现 `Antigravity`（`agy acp` / `stream-json`）、`WorkBuddy CLI`、`DeepSeek Harness`、`Doubao CLI`、`Gemini`、`OpenAI 兼容 Chat` 与桌面桥接适配器，完成 `UnifiedEvent` 流式输出归一化
+  - [x] **类微信单聊与群聊**：左栏未读角标与按需「正在思考...」动态提示；中栏流式气泡、思考过程与工具调用折叠卡片；支持群聊 `@提及` 补全、顺序多 `@` 接力与前序上下文精准传递
+  - [x] **双维隔离验证**：同一 `AgentProfile` 在两个绑定不同或相同目录的对话中各自保留独立 `external_session_id`；同群内可拉入两个不同人设的同源实例
+  - [x] **项目目录绑定与共享产物库**：对话绑定本地 `project_id`，右栏展示当前项目目录与跨对话共享的 `Project Artifact Library`；消息气泡支持“一键引用/转发给指定 Agent”
+  - [x] **插件注入基础能力（第一批）**：上线 `packages/plugin-host` 基础实现，支持通过 JSON 表单/本地目录添加插件及一键导入本机 `agy` MCP/Skills；支持按 `AgentProfile` 勾选增删并在启动时动态隔离注入，且支持单会话内临时开关覆写
 - **验收标准（Acceptance Criteria）**：
   1. 在界面中同时创建两个对话并分别向不同 Agent 发送任务，两者后台并发流式返回且切换会话无卡顿、上下文不串台；
   2. 在单聊向 `Gemini` 提问后，一键将其回答转发给 `Antigravity` 并在本地绑定项目目录中成功执行代码修改；
@@ -353,36 +353,58 @@ $$\text{effective\_tier} = \min(\text{agent.permission\_tier},\ \text{chat.permi
 
 ---
 
-### Phase 2：跨 Agent 自动交接 + 独立权限审批 + 全量 V1 适配器
-**阶段目标**：实现“A 做完自动交给 B”、全 V1 引擎接入与细粒度独立权限审批闭环。
+### Phase 2：跨 Agent 自动交接 + 独立权限审批 + 全量 V1 适配器 + 自主按需挂载（已完成 `rb-008` ~ `rb-011`）
+**阶段目标**：实现“A 做完自动交给 B”、全 V1 引擎接入、细粒度独立权限审批闭环，以及 Agent 按需自主挂载能力。
 
 - **关键交付项**：
-  - [ ] **内置 `agent-hub-mcp`**：Daemon 内置 MCP 服务端并在启动 `agy` / `codex` / `claude` 时自动注入，提供成员查询、交接与读取项目产物能力
-  - [ ] **跨 Agent 自动交接与链式语法**：支持 `handoff_task` 状态机、交接产物卡片、链式语法（`@Gemini ... -> @Antigravity ...`）、`maxHops` 防循环限制与顶部“急停”按钮
-  - [ ] **独立权限与审批网关**：落地上线四档 `permission_tier`、独立 `handoff_requires_approval` 开关、对话 `permission_ceiling` 收紧计算；需审操作在聊天流生成微信风格“批准/拒绝/编辑后放行”交互卡片
-  - [ ] **插件权限联动与纯 Chat MCP 桥接**：打通插件工具与 `ApprovalGate` 联动（支持单插件 `inherit` / `always_allow` / `always_ask` 策略）；补齐 `codex`/`claude` 配置一键导入及纯 Chat（Gemini / OpenAI 兼容）的 MCP Function Calling 桥接
-  - [ ] **补齐 V1 剩余适配器**：实现 `Codex CLI` 与 `Claude Code CLI` 适配器（支持复用本机订阅账号）
-  - [ ] **环境体检与安全存储向导**：首次启动自动检测 `agy`/`codex`/`claude`/`gemini` 安装及登录状态并给出引导；API Key 使用 Electron `safeStorage` / macOS Keychain 加密存储
+  - [x] **内置 `agent-hub-mcp`**：Daemon 内置 `@weagent/mcp-hub` 服务端并在启动 `agy` / `codex` / `claude` / `workbuddy` / `Pure Chat` 时按需注入，提供成员查询、结构化交接、读取项目产物与按需自主挂载工具
+  - [x] **跨 Agent 自动交接与链式语法**：支持 `handoff_task` 状态机、结构化 `HandoffCard` 审批与改写下棒指令、链式语法（`@A ... -> @B ...`）、`maxHops` 群聊设置与顶栏“急停”按钮
+  - [x] **独立权限与审批网关**：落地上线四档 `permission_tier`、独立 `handoff_requires_approval` 开关、对话 `permission_ceiling` 收紧计算；需审操作在聊天流生成“拒绝 / 本会话始终允许 / 允许执行”交互卡片，并具备 10 分钟超时自动释放项目写锁与 MCP 客户端 45 秒临界提醒
+  - [x] **插件审批代理网关与纯 Chat MCP 桥接**：上线 `/mcp/proxy/:pluginId` 网关与连接池复用（`McpClientPool`），打通单插件 `inherit` / `always_allow` / `always_ask` 实时拦截；支持 `agy` / `Claude Code` / `Codex` / `WorkBuddy` / `~/.agents/skills` 一键只读导入与 Pure Chat（OpenAI 兼容）多轮原生 Function Calling 闭环
+  - [x] **自主按需挂载与职业人设预设**：支持手动预设与 Agent 按需自主挂载并行（Skill 免审批即刻生效、MCP 挂载审批确认后当回合直接可用）；通讯录新建默认不附带 System Prompt，开启后支持 6 类内置职业卡片快速选配
+  - [x] **补齐 V1 剩余适配器与稳定加固**：完善 `Codex CLI`、`Claude Code CLI` 隔离注入与进程组树级清理、有状态会话目录去重及环境变量体检
 - **验收标准（Acceptance Criteria）**：
   1. 群内存在 `Codex-开发 [full_auto]` 与 `Antigravity-审查 [ask_all_writes]`：下达任务让 Codex 完成后交给 Antigravity，Codex 自动改文件不弹窗，交接至 Antigravity 后在其执行修改时弹出审批卡片，点击批准后继续完成任务；
-  2. 为 `full_auto` 的 Agent 挂载一个标记为 `always_ask` 的 MCP 插件，在调用该插件时正确拦截并弹出审批卡片，放行后完成调用；
-  3. 执行超过 `maxHops` 的循环交接时自动挂起暂停；点击顶部“急停”按钮能在 1 秒内终止活跃子进程。
+  2. 为 Agent 挂载一个标记为 `always_ask` 的 MCP 插件，在调用该插件时正确拦截并弹出审批卡片，放行后完成调用；支持点击「本会话始终允许」减少重复确认，未处理审批超时后自动释放写锁；
+  3. 执行超过 `maxHops` 的循环交接时自动挂起暂停；点击顶部“急停”按钮能在 1 秒内终止活跃进程组。
 
 ---
 
-### Phase 3：群主自动调度 + 并发 Worktree + 桌面端原生打磨
-**阶段目标**：完善高阶自动化协作、并发代码防冲突与日常使用的桌面原生体验。
+### Phase 3：桌面原生体验 -> 并发 Worktree -> 群主调度 -> 平台扩展（建议推进顺序）
+**阶段目标**：按“体感优先级最高、改动耦合最小”的顺序逐项推进，先解决多任务日常提醒与审批响应，再放开高并发代码协同与生态扩展。
 
-- **关键交付项**：
-  - [ ] **群主自动调度开关**：群聊开启 `orchestrator_agent_id` 后，用户无需手动 `@`，由群主自动拆解任务、调度多名成员串/并行协作并汇总验收
-  - [ ] **Git Diff 卡片与并发 Worktree 隔离**：产物库支持可视化 Git Diff 对比卡片；同项目多 Agent 并发写代码时支持自动创建临时 `git worktree` 并一键合并回主分支
-  - [ ] **平台扩展插件宿主与原生插件面板**：上线 `Platform Extension Host`，支持通过本地目录 / Git / NPM 安装平台扩展插件（自定义 Agent 适配器、UI 消息卡片、Webhook 生命周期钩子），并补齐本机原生插件可视化启停管理面板
-  - [ ] **macOS 桌面原生体验**：菜单栏托盘常驻、Dock/托盘未读数同步、任务完成/待审批系统通知（点击直达对应会话）、全局呼出快捷键
-  - [ ] **可选局域网安全访问**：Daemon 支持 Token 鉴权 + 局域网/Tailscale Web 访问开关
+- **建议实施顺序（5 步走）**：
+  1. [ ] **Step 1：macOS 桌面原生体验与主动提醒（最优先）**
+     - Electron 菜单栏托盘常驻、Dock/托盘未读数同步、全局呼出快捷键
+     - 任务完成 / **待审批卡片到达** 时推送 macOS 原生系统通知（点击直达对应会话），直接降低审批等待超时率
+  2. [ ] **Step 2：Git Worktree 并发隔离与 Diff 对比卡片**
+     - 将同项目当前“串行目录写锁”升级为 `git worktree` 并发模式，让多 Agent 并发写代码互不覆盖
+     - 产物库新增可视化 `Git Diff` 卡片，支持按文件审查差异并一键合并回主分支或一键丢弃
+  3. [ ] **Step 3：群主自动调度开关（`orchestrator_agent_id`）**
+     - 在现有 `agent-hub` + `handoff_task` + `maxHops` 基础上增加群主统筹角色：收到复合需求后无需人工逐条 `@`，由群主自动拆解子任务、串/并行分派给成员并在 Worktree 上汇总结算
+     - 建议默认配合“分派前/交付前人工审批”开关使用，防止多 Agent 无约束发散
+  4. [ ] **Step 4：平台扩展插件宿主（Platform Extension Host）**
+     - 支持通过本地目录 / Git / NPM 安装平台扩展插件（自定义 Agent 适配器、UI 消息卡片、Webhook 生命周期钩子）
+     - 配套 `manifest` 权限声明校验与用户显式授权弹窗，确保未授权脚本不执行
+  5. [ ] **Step 5：可选局域网 / Tailscale 安全访问**
+     - Daemon 支持 Bearer Token 鉴权、局域网/Tailscale Web 访问开关与操作审计，便于在手机或副屏远程处理聊天与审批
 - **验收标准（Acceptance Criteria）**：
-  1. 开启“群主自动调度”的群聊收到复合需求后，无需人工逐条 `@`，能自主完成多角色分工、产物汇总与交付；
+  1. 桌面挂在后台时收到审批卡或长任务完成信号能触发系统通知并点击跳转定位；
   2. 两个 `full_auto` Agent 在同一 Git 仓库并发改代码时通过独立 Worktree 互不覆盖，完成后可通过 Diff 卡片清晰预览并合并；
-  3. 安装一个示例平台扩展插件（如自定义消息卡片或完成通知 Webhook Hook）并启用后，可在对话流程中正常触发并渲染生效。
+  3. 开启“群主自动调度”的群聊收到复合需求后，无需人工逐条 `@`，能自主完成多角色分工、产物汇总与交付；
+  4. 安装一个示例平台扩展插件（如自定义消息卡片或完成通知 Webhook Hook）并启用后，可在对话流程中正常触发并渲染生效。
+
+---
+
+### 7.1 后续可选拓展功能池（Post-Phase 3 Backlog）
+> 以下能力可随时作为独立增强项穿插或延后纳入迭代：
+
+- [ ] **任务模板 / 预设工作流**：将“需求拆解 -> 代码实现 -> 审查验证 -> 测试回归”保存为群聊工作流模板，一键复用
+- [ ] **定时与文件变更自动触发**：支持 Cron 定时巡检（如每日代码变更汇总）及监听项目文件改动自动唤醒指定审查 Agent
+- [ ] **跨会话长期记忆（Project / Agent Memory）**：为每个项目与联系人沉淀代码约定、历史踩坑与用户偏好，经 MCP 按需读写
+- [ ] **成本、耗时与额度统计面板**：统计每轮回复耗时、工具调用次数与 Pure Chat Token 消耗，并在 CLI 订阅额度临近上限时预警
+- [ ] **自定义职业预设与提示词市场**：在内置 6 个职业人设基础上，支持新增、编辑、导入导出个人常用职业模板
+- [ ] **前端按需懒加载与 E2E 冒烟覆盖**：拆分 Markdown 渲染与大视图分包体积（消除构建体积警告），补充 Playwright 核心交互冒烟测试
 
 ---
 

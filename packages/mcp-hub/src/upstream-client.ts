@@ -115,6 +115,7 @@ export class McpUpstreamClient {
         ...process.env,
         ...(this.server.env || {}),
       },
+      detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -417,6 +418,10 @@ export class McpUpstreamClient {
     };
   }
 
+  getStdioPid(): number | undefined {
+    return this.stdioChild?.pid;
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
     this.initialized = false;
@@ -431,12 +436,33 @@ export class McpUpstreamClient {
       this.stdioRl = null;
     }
     if (this.stdioChild) {
-      try {
-        this.stdioChild.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      const child = this.stdioChild;
+      const pid = child.pid;
       this.stdioChild = null;
+      if (pid) {
+        try {
+          process.kill(-pid, 'SIGTERM');
+        } catch {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+        }
+        setTimeout(() => {
+          try {
+            process.kill(-pid, 'SIGKILL');
+          } catch {
+            // ignore
+          }
+        }, 1200).unref();
+      } else {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 }

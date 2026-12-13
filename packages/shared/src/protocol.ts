@@ -128,7 +128,7 @@ export interface SaveArtifactRequest {
 }
 
 export interface ResolveApprovalRequest {
-  decision: 'approved' | 'rejected';
+  decision: 'approved' | 'approved_for_session' | 'rejected';
 }
 
 export interface ResolveHandoffRequest {

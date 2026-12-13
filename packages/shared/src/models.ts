@@ -202,6 +202,8 @@ export interface ApprovalCardBlock {
   reason?: string;
   input?: unknown;
   status: ApprovalStatus;
+  createdAt?: number;
+  expiresAt?: number;
   resolvedAt?: number;
 }
 

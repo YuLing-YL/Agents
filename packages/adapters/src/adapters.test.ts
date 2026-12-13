@@ -6,6 +6,7 @@ import {
   GROUPED_DEFAULT_AGY_MODELS,
 } from './antigravity/acp-adapter.js';
 import { parseClaudeEventLine } from './claude/claude-adapter.js';
+import { runDetachedCliProcess } from './cli-process.js';
 import {
   buildCodexExecArgs,
   listCodexCachedModels,
@@ -345,5 +346,44 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
       CODEBUDDY_CONFIG_DIR: '/custom/dir',
     });
     expect(preservedEnv.CODEBUDDY_CONFIG_DIR).toBe('/custom/dir');
+  });
+
+  it('kills entire detached CLI process tree including grandchild processes on abort', async () => {
+    const ctrl = new AbortController();
+    let grandchildPid: number | null = null;
+
+    const procPromise = runDetachedCliProcess({
+      command: '/bin/sh',
+      args: ['-c', 'sleep 30 & echo $!; wait'],
+      cwd: os.tmpdir(),
+      signal: ctrl.signal,
+      onStdoutLine: (line) => {
+        const parsed = Number(line.trim());
+        if (Number.isFinite(parsed) && parsed > 0) {
+          grandchildPid = parsed;
+        }
+      },
+    });
+
+    const deadline = Date.now() + 3000;
+    while (grandchildPid === null && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(grandchildPid).toBeGreaterThan(0);
+
+    ctrl.abort();
+    const res = await procPromise;
+    expect(res.aborted).toBe(true);
+
+    // Give kernel a brief tick to reap process group after SIGTERM
+    await new Promise((r) => setTimeout(r, 150));
+    let stillAlive = false;
+    try {
+      process.kill(grandchildPid!, 0);
+      stillAlive = true;
+    } catch {
+      stillAlive = false;
+    }
+    expect(stillAlive).toBe(false);
   });
 });

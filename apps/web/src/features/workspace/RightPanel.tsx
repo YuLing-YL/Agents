@@ -145,6 +145,35 @@ export function RightPanel() {
     }
   };
 
+  const handlePromotePluginToDefault = async (
+    agentId: string,
+    pluginId: string,
+    pluginName: string,
+  ) => {
+    const existing = agentBindingsByAgent[agentId] || [];
+    const merged = existing
+      .filter((b) => b.enabled)
+      .map((b) => ({
+        pluginId: b.pluginId,
+        enabled: true,
+        trustPolicy: b.trustPolicy,
+      }));
+    if (!merged.some((m) => m.pluginId === pluginId)) {
+      merged.push({
+        pluginId,
+        enabled: true,
+        trustPolicy: 'inherit',
+      });
+    }
+    try {
+      await api.setAgentPlugins(agentId, { bindings: merged });
+      await loadAgentBindings(agentId);
+      pushToast(`已将「${pluginName}」保存为该联系人全局默认插件`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '保存默认失败', 'error');
+    }
+  };
+
   const handleCeilingChange = async (ceiling: PermissionTier) => {
     await api.updateChat(chat.id, { permissionCeiling: ceiling });
     await refreshChats();
@@ -558,16 +587,32 @@ export function RightPanel() {
                             (b) => b.pluginId === p.id && b.enabled,
                           );
                           const baseOn = Boolean(binding);
+                          const sessionOnlyOn =
+                            !baseOn &&
+                            enabledOverride.has(p.id) &&
+                            !disabledOverride.has(p.id);
                           const effectiveOn = disabledOverride.has(p.id)
                             ? false
                             : baseOn || enabledOverride.has(p.id);
                           const trustPolicy = binding?.trustPolicy || 'inherit';
                           return (
-                            <label
+                            <div
                               key={p.id}
-                              className="flex items-center justify-between py-0.5 cursor-pointer"
+                              className="flex items-center justify-between gap-1.5 py-0.5"
                             >
-                              <span className="flex min-w-0 items-center gap-1 pr-2">
+                              <label className="flex min-w-0 flex-1 items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={effectiveOn}
+                                  onChange={() =>
+                                    void handleToggleSessionPlugin(
+                                      prof.id,
+                                      p.id,
+                                      effectiveOn,
+                                      baseOn,
+                                    )
+                                  }
+                                />
                                 <span className="truncate">{p.name}</span>
                                 <span
                                   className="shrink-0"
@@ -575,6 +620,17 @@ export function RightPanel() {
                                 >
                                   ({p.kind === 'mcp_server' ? 'MCP' : 'Skill'})
                                 </span>
+                                {effectiveOn && (
+                                  <span
+                                    className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-medium ${
+                                      sessionOnlyOn
+                                        ? 'bg-blue-500/15 text-blue-600'
+                                        : 'bg-neutral-500/12 text-neutral-500'
+                                    }`}
+                                  >
+                                    {sessionOnlyOn ? '会话临时/自主' : '手动预设'}
+                                  </span>
+                                )}
                                 {effectiveOn &&
                                   p.kind === 'mcp_server' &&
                                   trustPolicy !== 'inherit' && (
@@ -590,20 +646,25 @@ export function RightPanel() {
                                         : '始终放行'}
                                     </span>
                                   )}
-                              </span>
-                              <input
-                                type="checkbox"
-                                checked={effectiveOn}
-                                onChange={() =>
-                                  void handleToggleSessionPlugin(
-                                    prof.id,
-                                    p.id,
-                                    effectiveOn,
-                                    baseOn,
-                                  )
-                                }
-                              />
-                            </label>
+                              </label>
+                              {sessionOnlyOn && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handlePromotePluginToDefault(
+                                      prof.id,
+                                      p.id,
+                                      p.name,
+                                    )
+                                  }
+                                  className="shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-medium text-[#07c160] hover:bg-[#07c160]/10 cursor-pointer"
+                                  style={{ borderColor: 'var(--border-color)' }}
+                                  title="将此会话临时/自主挂载保存到该联系人的通讯录默认绑定"
+                                >
+                                  存为默认
+                                </button>
+                              )}
+                            </div>
                           );
                         })}
                       </div>

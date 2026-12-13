@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import OpenAI from 'openai';
-import { McpUpstreamClient } from '@weagent/mcp-hub';
+import { McpClientPool, type McpUpstreamClient } from '@weagent/mcp-hub';
 import type { AdapterHealth, ReasoningEffort } from '@weagent/shared';
 import type {
   AdapterRunContext,
@@ -55,6 +55,7 @@ function sanitizeToolFunctionName(
 export class OpenAICompatAdapter implements AgentAdapter {
   readonly providerType = 'openai_compat' as const;
   readonly isStatefulSession = false;
+  private readonly mcpPool = new McpClientPool();
 
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
     const baseURL =
@@ -79,15 +80,16 @@ export class OpenAICompatAdapter implements AgentAdapter {
       baseURL,
     });
 
-    // Connect all bound MCP servers (agent-hub + external HTTP/Stdio plugins)
-    const mcpClients: McpUpstreamClient[] = [];
+    // Connect all bound MCP servers via shared connection pool (agent-hub + external HTTP/Stdio plugins)
     const openAiTools: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
     const toolBindings = new Map<string, BoundMcpTool>();
     const usedFnNames = new Set<string>();
 
     for (const srv of ctx.resolvedPlugins.mcpServers) {
-      const mcpClient = new McpUpstreamClient(srv);
-      mcpClients.push(mcpClient);
+      const mcpClient = this.mcpPool.getOrCreate(
+        `${ctx.chatId}:${ctx.agentProfile.id}:${srv.pluginId}`,
+        srv,
+      );
       try {
         const tools = await mcpClient.listTools(ctx.signal);
         for (const tool of tools) {
@@ -144,8 +146,7 @@ export class OpenAICompatAdapter implements AgentAdapter {
 
     let finalText = '';
 
-    try {
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         if (ctx.signal.aborted) {
           return { externalSessionId: null, finalText, aborted: true };
         }
@@ -343,13 +344,10 @@ export class OpenAICompatAdapter implements AgentAdapter {
         finalText,
         aborted: ctx.signal.aborted,
       };
-    } finally {
-      await Promise.allSettled(mcpClients.map((c) => c.dispose()));
-    }
   }
 
   async disposeAll(): Promise<void> {
-    // Stateless HTTP requests aborted via AbortSignal
+    await this.mcpPool.disposeAll();
   }
 
   async healthCheck(): Promise<AdapterHealth> {

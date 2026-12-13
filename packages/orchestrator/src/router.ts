@@ -22,7 +22,7 @@ import {
   type UnifiedEvent,
 } from '@weagent/shared';
 import {
-  McpUpstreamClient,
+  McpClientPool,
   shouldRequirePluginApproval,
   type AgentHubToolDeps,
   type McpProxyDeps,
@@ -95,6 +95,9 @@ export class ChatOrchestrator {
     string,
     { server: ResolvedMcpServer; effectiveTier: PermissionTier; runId: string }
   >();
+  private readonly mcpClientPool = new McpClientPool();
+  private readonly sessionApprovedPlugins = new Set<string>();
+  private readonly lastCatalogHashBySession = new Map<string, string>();
   private readonly writeLock = new ProjectWriteLock();
   private agentHubBaseUrl: string | null = null;
   readonly approvalGate = new ApprovalGate();
@@ -112,6 +115,10 @@ export class ChatOrchestrator {
     this.agentHubBaseUrl = url.replace(/\/+$/, '');
   }
 
+  async dispose(): Promise<void> {
+    await this.mcpClientPool.disposeAll();
+  }
+
   getMcpProxyDeps(): McpProxyDeps {
     return {
       resolveUpstream: (ctx) => {
@@ -124,6 +131,13 @@ export class ChatOrchestrator {
         };
       },
       requestPluginApproval: async (input) => {
+        if (
+          this.sessionApprovedPlugins.has(
+            `${input.chatId}:${input.agentProfileId}:${input.pluginId}`,
+          )
+        ) {
+          return 'approved';
+        }
         let active: ActiveRun | undefined = input.runId
           ? this.activeRuns.get(input.runId)
           : undefined;
@@ -413,7 +427,10 @@ export class ChatOrchestrator {
             };
           }
 
-          const client = new McpUpstreamClient(server);
+          const client = this.mcpClientPool.getOrCreate(
+            `${chatId}:${agentProfileId}:${plugin.id}`,
+            server,
+          );
           try {
             const tools = await client.listTools(active.controller.signal);
             return {
@@ -435,8 +452,6 @@ export class ChatOrchestrator {
               status: 'mounted',
               message: `MCP「${plugin.name}」已获批挂载，但拉取工具列表失败：${err instanceof Error ? err.message : String(err)}`,
             };
-          } finally {
-            await client.dispose();
           }
         }
 
@@ -485,7 +500,9 @@ export class ChatOrchestrator {
         }
 
         const active = this.findActiveRun(chatId, agentProfileId, runId);
+        const sessionAllowKey = `${chatId}:${agentProfileId}:${plugin.id}`;
         if (
+          !this.sessionApprovedPlugins.has(sessionAllowKey) &&
           shouldRequirePluginApproval(server, active?.effectiveTier) &&
           active?.requestApproval
         ) {
@@ -510,20 +527,19 @@ export class ChatOrchestrator {
           }
         }
 
-        const client = new McpUpstreamClient(server);
-        try {
-          const outcome = await client.callTool(
-            toolName,
-            args,
-            active?.controller.signal,
-          );
-          return {
-            ok: !outcome.isError,
-            contentText: outcome.contentText,
-          };
-        } finally {
-          await client.dispose();
-        }
+        const client = this.mcpClientPool.getOrCreate(
+          sessionAllowKey,
+          server,
+        );
+        const outcome = await client.callTool(
+          toolName,
+          args,
+          active?.controller.signal,
+        );
+        return {
+          ok: !outcome.isError,
+          contentText: outcome.contentText,
+        };
       },
     };
   }
@@ -955,16 +971,24 @@ export class ChatOrchestrator {
 
   async resolveApproval(
     approvalId: string,
-    decision: 'approved' | 'rejected',
+    decision: 'approved' | 'approved_for_session' | 'rejected',
   ): Promise<boolean> {
-    const res = this.approvalGate.resolveApproval(approvalId, decision);
+    const gateDecision: 'approved' | 'rejected' =
+      decision === 'rejected' ? 'rejected' : 'approved';
+    const res = this.approvalGate.resolveApproval(approvalId, gateDecision);
     if (!res.found || !res.entry) return false;
+
+    if (decision === 'approved_for_session' && res.entry.pluginId) {
+      this.sessionApprovedPlugins.add(
+        `${res.entry.chatId}:${res.entry.agentProfileId}:${res.entry.pluginId}`,
+      );
+    }
 
     const msg = this.repos.messages.getById(res.entry.messageId);
     if (msg) {
       const updatedBlocks = msg.blocks.map((b) =>
         b.type === 'approval_card' && b.approvalId === approvalId
-          ? { ...b, status: decision, resolvedAt: Date.now() }
+          ? { ...b, status: gateDecision, resolvedAt: Date.now() }
           : b,
       );
       this.repos.messages.updateBlocksAndStatus(msg.id, updatedBlocks);
@@ -977,7 +1001,7 @@ export class ChatOrchestrator {
       agentProfileId: res.entry.agentProfileId,
       messageId: res.entry.messageId,
       approvalId,
-      status: decision,
+      status: gateDecision,
     });
 
     this.setMemberStatus(res.entry.chatId, res.entry.agentProfileId, 'running');
@@ -1625,6 +1649,41 @@ export class ChatOrchestrator {
           blocks.push(card);
           flushPersist('streaming');
         },
+        onTimeout: (meta) => {
+          for (const b of blocks) {
+            if (b.type === 'approval_card' && b.approvalId === meta.approvalId) {
+              b.status = 'aborted';
+              b.resolvedAt = Date.now();
+            }
+          }
+          flushPersist('streaming');
+          this.emit({
+            type: 'approval_resolved',
+            runId,
+            chatId: chat.id,
+            agentProfileId: agentProfile.id,
+            messageId: assistantMsg.id,
+            approvalId: meta.approvalId,
+            status: 'aborted',
+          });
+          this.setMemberStatus(chat.id, agentProfile.id, 'running');
+          const sysMsg = this.repos.messages.create({
+            chatId: chat.id,
+            senderType: 'system',
+            blocks: [
+              {
+                type: 'text',
+                text: `审批「${meta.title}」已超时自动拒绝并中止等待，已释放当前项目写锁。`,
+              },
+            ],
+            status: 'done',
+          });
+          this.emit({
+            type: 'message_created',
+            chatId: chat.id,
+            message: sysMsg,
+          });
+        },
         emit: (ev) => this.emit(ev),
       });
     };
@@ -1705,7 +1764,7 @@ export class ChatOrchestrator {
                 (p.kind === 'skill' || p.kind === 'mcp_server'),
             )
         : [];
-      const selfMountCatalog = allMountablePlugins
+      const rawCatalog = allMountablePlugins
         .filter((p) => !mountedIds.has(p.id))
         .map((p) => ({
           id: p.id,
@@ -1713,6 +1772,18 @@ export class ChatOrchestrator {
           kind: p.kind as 'skill' | 'mcp_server',
           description: p.manifest.description,
         }));
+
+      const catalogSessionKey = `${chat.id}:${effectiveProfile.id}`;
+      const catalogHash = rawCatalog
+        .map((c) => c.id)
+        .sort()
+        .join(',');
+      const skipRepeatedCatalog =
+        adapter.isStatefulSession &&
+        Boolean(freshMember.externalSessionId) &&
+        this.lastCatalogHashBySession.get(catalogSessionKey) === catalogHash;
+      const selfMountCatalog = skipRepeatedCatalog ? [] : rawCatalog;
+      this.lastCatalogHashBySession.set(catalogSessionKey, catalogHash);
 
       const { prompt, history } = buildAgentPromptAndHistory({
         chat: freshChat,
