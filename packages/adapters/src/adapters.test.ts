@@ -24,6 +24,7 @@ import {
   buildWorkBuddyEnv,
   parseWorkBuddyEventLine,
   parseWorkBuddyHelpModels,
+  resolveWorkBuddyCliPath,
 } from './workbuddy/workbuddy-adapter.js';
 
 const tempDirs: string[] = [];
@@ -315,10 +316,20 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
 
     const tmpWbHome = makeTempDir('weagent-wb-home-');
     fs.mkdirSync(path.join(tmpWbHome, '.workbuddy'));
-    const wbEnv = buildWorkBuddyEnv(tmpWbHome, {});
-    expect(wbEnv.CODEBUDDY_CONFIG_DIR).toBe(path.join(tmpWbHome, '.workbuddy'));
+    const standaloneBin = path.join(tmpWbHome, '.npm-global/bin/codebuddy');
+    fs.mkdirSync(path.dirname(standaloneBin), { recursive: true });
+    fs.writeFileSync(standaloneBin, '#!/bin/sh\necho "2.181.0"\n', {
+      mode: 0o755,
+    });
+    expect(resolveWorkBuddyCliPath(undefined, tmpWbHome)).toBe(standaloneBin);
+    expect(resolveWorkBuddyCliPath('/custom/codebuddy', tmpWbHome)).toBe(
+      '/custom/codebuddy',
+    );
 
-    const preservedEnv = buildWorkBuddyEnv(tmpWbHome, {
+    const wbEnv = buildWorkBuddyEnv({});
+    expect(wbEnv.CODEBUDDY_CONFIG_DIR).toBeUndefined();
+
+    const preservedEnv = buildWorkBuddyEnv({
       CODEBUDDY_CONFIG_DIR: '/custom/dir',
     });
     expect(preservedEnv.CODEBUDDY_CONFIG_DIR).toBe('/custom/dir');

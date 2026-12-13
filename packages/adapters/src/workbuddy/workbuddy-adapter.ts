@@ -185,16 +185,35 @@ function formatMcpConfigJson(servers: ResolvedMcpServer[]): string {
   return JSON.stringify({ mcpServers }, null, 2);
 }
 
-export function buildWorkBuddyEnv(
+export function resolveWorkBuddyCliPath(
+  customPath?: string,
   homeDir = os.homedir(),
+): string {
+  if (customPath?.trim()) return customPath.trim();
+  const standaloneCandidates = [
+    path.join(homeDir, '.npm-global/bin/codebuddy'),
+    path.join(homeDir, '.local/bin/codebuddy'),
+    '/opt/homebrew/bin/codebuddy',
+    '/usr/local/bin/codebuddy',
+  ];
+  for (const cand of standaloneCandidates) {
+    try {
+      fs.accessSync(cand, fs.constants.X_OK);
+      return cand;
+    } catch {
+      continue;
+    }
+  }
+  if (fs.existsSync(DEFAULT_WORKBUDDY_CLI_MJS)) {
+    return DEFAULT_WORKBUDDY_CLI_MJS;
+  }
+  return 'codebuddy';
+}
+
+export function buildWorkBuddyEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
-  const wbConfigDir = path.join(homeDir, '.workbuddy');
-  if (!env.CODEBUDDY_CONFIG_DIR && fs.existsSync(wbConfigDir)) {
-    env.CODEBUDDY_CONFIG_DIR = wbConfigDir;
-  }
-  return env;
+  return { ...baseEnv };
 }
 
 export class WorkBuddyCliAdapter implements AgentAdapter {
@@ -204,7 +223,7 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
   private readonly activeControllers = new Map<string, AbortController>();
 
   private resolveCli(customPath?: string): { command: string; prefixArgs: string[] } {
-    const target = customPath?.trim() || DEFAULT_WORKBUDDY_CLI_MJS;
+    const target = resolveWorkBuddyCliPath(customPath);
     if (target.endsWith('.mjs') || target.endsWith('.js') || target.endsWith('.cjs')) {
       return { command: process.execPath, prefixArgs: [target] };
     }
@@ -360,7 +379,7 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
         const joined = wbErrors.join('; ');
         if (/Authentication required|login/i.test(joined)) {
           const authErr = new Error(
-            `WorkBuddy CLI 尚未完成 CLI 登录授权（桌面端与 CLI 登录态分离）。请在终端运行一次：CODEBUDDY_CONFIG_DIR="$HOME/.workbuddy" node "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs" 后输入 /login 完成浏览器授权，退出后即可在 WeAgent 后台免密直连。(${joined})`,
+            `WorkBuddy CLI 尚未完成登录授权（WorkBuddy.app 内置的 codebuddy-lite-wb.mjs 为无交互精简版，不支持直接 /login）。请在终端运行 "npm install -g @tencent-ai/codebuddy-code && codebuddy" 完成一次浏览器登录后重试。(${joined})`,
           ) as Error & { authRequired?: boolean };
           authErr.authRequired = true;
           throw authErr;

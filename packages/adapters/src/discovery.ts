@@ -146,11 +146,15 @@ export async function scanLocalAiSoftware(
   ] = await Promise.all([
     resolveBinary(['agy', path.join(homeDir, '.local/bin/agy')]),
     resolveBinary([
+      'codebuddy',
+      path.join(homeDir, '.npm-global/bin/codebuddy'),
+      path.join(homeDir, '.local/bin/codebuddy'),
+      '/opt/homebrew/bin/codebuddy',
+      '/usr/local/bin/codebuddy',
       path.join(
         appsDir,
         'WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs',
       ),
-      'codebuddy',
     ]),
     resolveBinary([
       'dsh',
