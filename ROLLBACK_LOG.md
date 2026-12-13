@@ -42,6 +42,7 @@
 | --- | --- | --- | --- | --- |
 | `rb-001` | `33fbe06` (`33fbe061ff343b8f5e67c1d8e2c88baf2d959db1`) | 2026-12-13 03:34:53 -0800 | Phase 0 + Phase 1 MVP 架构、本机 AI 软件扫描与免密接入、统一动态模型选择器、后台免密 Gemini 与默认静默引擎收敛 | 已推送至 `origin` |
 | `rb-002` | `f163d8b` (`f163d8bf0067bd74202b08666950f8d13c5b31ed`) | 2026-12-13 03:47:10 -0800 | 拆分「选择模型」与「推理强度」独立按键（通讯录默认值 + 聊天框按会话覆写），支持全引擎推理强度透传与动态能力联动 | 已推送至 `origin` |
+| `rb-003` | `b6ef4a9` (`b6ef4a9115f0ea905884ade975154cd41f05c9fd`) | 2026-12-13 04:13:59 -0800 | 修复 DeepSeek Harness 临时 patch 缺少必填 `provider` 启动失败问题并补齐可选 `DEEPSEEK_API_KEY` 入口；为 WorkBuddy CLI 显式注入 `CODEBUDDY_CONFIG_DIR` 与 `/login` 引导 | 已推送至 `origin` |
 
 ---
 
@@ -92,3 +93,21 @@
   3. **前端双按键完全分离（`@weagent/web`）**：
      - 通讯录编辑器（`ContactsView`）将「选择模型」与「默认推理强度」拆分为两个独立控件，切换模型自动联动支持的强度档位，不支持的模型自动置灰提示。
      - 聊天输入框工具栏（`Composer`）新增两个独立按钮：「模型」与「推理强度」（多人群聊时含目标成员选择按钮），仅对当前会话成员持久生效并支持一键恢复默认。
+
+---
+
+### `rb-003` — `b6ef4a9` (2026-12-13 04:13:59 -0800)
+
+- **完整 Commit Hash**: `b6ef4a9115f0ea905884ade975154cd41f05c9fd`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-003` 或 `git checkout b6ef4a9`
+  - 回退：`git reset --hard rb-003` 或 `git reset --hard b6ef4a9`
+- **提交范围**: 5 个文件修改（`packages/adapters`, `apps/web`）
+- **变更内容摘要**:
+  1. **修复 DeepSeek Harness (`dsh`) 启动校验失败（`dsh-adapter.ts`, `discovery.ts`, `ContactsView.tsx`）**：
+     - 修复 `tmpModelPatch` 未填写 `provider` 导致的 Cordis Schema 报错（`$.provider missing required value`）：新增 `resolveDshDefaultProvider()` 与 `buildDshModelPatchYaml()`，确保生成的 `agent-default-model` patch 始终同时包含 `provider`（默认 `deepseek-official`）与 `model`。
+     - 将 `headless` 默认模型调整为 `deepseek-flash`，并改进 `MISSING_CREDENTIAL` / `ACCOUNT_SIGN_IN_REQUIRED` 错误提示。
+     - 在通讯录 `deepseek_harness` 配置区块新增可选的 `DEEPSEEK_API_KEY` 密码输入框（通过 Keychain / SecretStore 加密存储，用于无桌面凭据时的 headless 执行）。
+  2. **修复 WorkBuddy CLI 配置目录与授权引导（`workbuddy-adapter.ts`）**：
+     - 新增 `buildWorkBuddyEnv()`，在启动 WorkBuddy CLI 时自动注入 `CODEBUDDY_CONFIG_DIR=$HOME/.workbuddy`。
+     - 细化 `Authentication required` 错误引导，提供桌面端与 CLI 登录态分离说明及一步式 `/login` 终端授权命令。
