@@ -45,7 +45,7 @@ const PROVIDER_LABELS: Record<ProviderType, string> = {
 const DEFAULT_MODELS_BY_PROVIDER: Record<ProviderType, string> = {
   antigravity: 'gemini-4-neon',
   workbuddy: 'auto',
-  deepseek_harness: 'deepseek-v4.1-flash',
+  deepseek_harness: 'deepseek-flash',
   doubao_cli: 'doubao-seed-code',
   codex: 'gpt-5-codex',
   claude: 'claude-sonnet-4-5',
@@ -1000,20 +1000,50 @@ export function ContactsView() {
                 </div>
 
                 {providerType === 'deepseek_harness' && (
-                  <div>
-                    <label className="mb-1 block font-medium">
-                      可选 Patch 覆写文件（如 ~/.dsh/profiles/desktop/cordis.patch.yml）
-                    </label>
-                    <input
-                      value={dshPatchPath}
-                      onChange={(e) => setDshPatchPath(e.target.value)}
-                      placeholder="留空使用默认 headless 配置（所选模型会自动临时注入）"
-                      className="w-full rounded-lg border px-3 py-2 outline-none"
-                      style={{
-                        background: 'var(--bg-panel)',
-                        borderColor: 'var(--border-color)',
-                      }}
-                    />
+                  <div className="space-y-3">
+                    <div>
+                      <label className="mb-1 block font-medium">
+                        可选 Patch 覆写文件（如 ~/.dsh/profiles/desktop/cordis.patch.yml）
+                      </label>
+                      <input
+                        value={dshPatchPath}
+                        onChange={(e) => setDshPatchPath(e.target.value)}
+                        placeholder="留空使用默认 headless 配置（所选模型与 provider 会自动临时注入）"
+                        className="w-full rounded-lg border px-3 py-2 outline-none"
+                        style={{
+                          background: 'var(--bg-panel)',
+                          borderColor: 'var(--border-color)',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 flex items-center justify-between font-medium">
+                        <span className="inline-flex items-center gap-1">
+                          <KeyRound className="h-3.5 w-3.5 text-[#07c160]" />
+                          <span>可选 DEEPSEEK_API_KEY（用于 headless 无桌面凭据时）</span>
+                        </span>
+                        {!creating && selected?.config.hasApiKey && (
+                          <span className="text-[10px] text-[#07c160]">
+                            已加密保存
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.target.value)}
+                        placeholder={
+                          !creating && selected?.config.hasApiKey
+                            ? '已加密保存，留空保持不变'
+                            : '若 dsh headless 提示缺少凭据，可在此填写 sk-... 加密保存'
+                        }
+                        className="w-full rounded-lg border px-3 py-2 outline-none"
+                        style={{
+                          background: 'var(--bg-panel)',
+                          borderColor: 'var(--border-color)',
+                        }}
+                      />
+                    </div>
                   </div>
                 )}
               </div>

@@ -185,6 +185,18 @@ function formatMcpConfigJson(servers: ResolvedMcpServer[]): string {
   return JSON.stringify({ mcpServers }, null, 2);
 }
 
+export function buildWorkBuddyEnv(
+  homeDir = os.homedir(),
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  const wbConfigDir = path.join(homeDir, '.workbuddy');
+  if (!env.CODEBUDDY_CONFIG_DIR && fs.existsSync(wbConfigDir)) {
+    env.CODEBUDDY_CONFIG_DIR = wbConfigDir;
+  }
+  return env;
+}
+
 export class WorkBuddyCliAdapter implements AgentAdapter {
   readonly providerType = 'workbuddy' as const;
   readonly isStatefulSession = true;
@@ -265,6 +277,7 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
         command,
         args,
         cwd: ctx.cwd,
+        env: buildWorkBuddyEnv(),
         signal: linkedCtrl.signal,
         onStdoutLine: (line) => {
           const parsed = parseWorkBuddyEventLine(line);
@@ -347,7 +360,7 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
         const joined = wbErrors.join('; ');
         if (/Authentication required|login/i.test(joined)) {
           const authErr = new Error(
-            `WorkBuddy CLI 尚未完成登录认证：请打开 WorkBuddy.app 登录账号或执行 CLI /login 授权后重试。(${joined})`,
+            `WorkBuddy CLI 尚未完成 CLI 登录授权（桌面端与 CLI 登录态分离）。请在终端运行一次：CODEBUDDY_CONFIG_DIR="$HOME/.workbuddy" node "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs" 后输入 /login 完成浏览器授权，退出后即可在 WeAgent 后台免密直连。(${joined})`,
           ) as Error & { authRequired?: boolean };
           authErr.authRequired = true;
           throw authErr;

@@ -341,7 +341,7 @@ export async function scanLocalAiSoftware(
     appPath: dshApp,
     version: dshVer,
     defaultKind: 'agent',
-    defaultModelId: dshModels[0]?.id || 'deepseek-v4.1-flash',
+    defaultModelId: 'deepseek-flash',
     availableModels: dshModels,
     defaultPermissionTier: 'ask_high_risk',
     defaultSystemPrompt:

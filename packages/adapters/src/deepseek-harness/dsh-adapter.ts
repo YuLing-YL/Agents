@@ -26,11 +26,11 @@ const DEFAULT_DSH_PATH =
 const DSH_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high'];
 
 export const DEFAULT_DSH_MODELS: ProviderModelOption[] = [
-  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
-  { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
   { id: 'deepseek-flash', name: 'DeepSeek Flash', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
   { id: 'deepseek-chat', name: 'DeepSeek Chat', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
   { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
+  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', supportedEfforts: DSH_EFFORTS, defaultEffort: 'default' },
 ];
 
 export function parseDshPatchModels(yamlText: string): ProviderModelOption[] {
@@ -75,12 +75,13 @@ export function parseDshPatchModels(yamlText: string): ProviderModelOption[] {
 }
 
 export function listDeepSeekHarnessModels(homeDir = os.homedir()): ProviderModelOption[] {
-  const patchFile = path.join(homeDir, '.dsh/profiles/desktop/cordis.patch.yml');
+  const headlessPatch = path.join(homeDir, '.dsh/profiles/headless/cordis.patch.yml');
+  const desktopPatch = path.join(homeDir, '.dsh/profiles/desktop/cordis.patch.yml');
   const merged = new Map<string, ProviderModelOption>();
 
-  if (fs.existsSync(patchFile)) {
+  if (fs.existsSync(headlessPatch)) {
     try {
-      const txt = fs.readFileSync(patchFile, 'utf8');
+      const txt = fs.readFileSync(headlessPatch, 'utf8');
       for (const m of parseDshPatchModels(txt)) {
         merged.set(m.id, m);
       }
@@ -95,7 +96,80 @@ export function listDeepSeekHarnessModels(homeDir = os.homedir()): ProviderModel
     }
   }
 
+  if (fs.existsSync(desktopPatch)) {
+    try {
+      const txt = fs.readFileSync(desktopPatch, 'utf8');
+      for (const m of parseDshPatchModels(txt)) {
+        if (!merged.has(m.id)) {
+          merged.set(m.id, m);
+        }
+      }
+    } catch {
+      // ignore read failure
+    }
+  }
+
   return Array.from(merged.values());
+}
+
+function extractAgentDefaultProviderFromYaml(yamlText: string): string | null {
+  const lines = yamlText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*-\s+id:\s*['"]?agent-default-model['"]?\s*$/.test(lines[i])) {
+      continue;
+    }
+    for (let j = i + 1; j < lines.length && j < i + 12; j++) {
+      const next = lines[j];
+      if (/^\s*-\s+id:/.test(next)) break;
+      const provMatch = next.match(/^\s*provider:\s*['"]?([^'"\s#]+)['"]?\s*$/);
+      if (provMatch && provMatch[1]) {
+        return provMatch[1].trim();
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveDshDefaultProvider(
+  profile: string,
+  customPatchPath?: string,
+  homeDir = os.homedir(),
+): string {
+  const candidates = [
+    customPatchPath?.trim() || '',
+    path.join(homeDir, `.dsh/profiles/${profile}/cordis.patch.yml`),
+  ].filter(Boolean);
+
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const txt = fs.readFileSync(file, 'utf8');
+      const found = extractAgentDefaultProviderFromYaml(txt);
+      if (found) return found;
+    } catch {
+      // ignore read failure
+    }
+  }
+  return 'deepseek-official';
+}
+
+export function buildDshModelPatchYaml(opts: {
+  provider: string;
+  model: string;
+  reasoningEffort?: ReasoningEffort;
+}): string {
+  const safeProvider = opts.provider.trim().replace(/['"\r\n]/g, '') || 'deepseek-official';
+  const safeModel = opts.model.trim().replace(/['"\r\n]/g, '') || 'deepseek-flash';
+  const lines = [
+    `- id: agent-default-model`,
+    `  config:`,
+    `    provider: ${JSON.stringify(safeProvider)}`,
+    `    model: ${JSON.stringify(safeModel)}`,
+  ];
+  if (opts.reasoningEffort && opts.reasoningEffort !== 'default') {
+    lines.push(`    reasoningEffort: ${JSON.stringify(opts.reasoningEffort)}`);
+  }
+  return lines.join('\n') + '\n';
 }
 
 export interface ParsedDshEvent {
@@ -247,24 +321,19 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
     let tmpModelPatch: string | null = null;
     const effort = ctx.agentProfile.config.reasoningEffort;
     const hasEffort = Boolean(effort && effort !== 'default');
-    if (ctx.agentProfile.modelId?.trim() || hasEffort) {
+    const modelId = ctx.agentProfile.modelId?.trim();
+    if (modelId || hasEffort) {
       tmpModelPatch = path.join(
         os.tmpdir(),
         `weagent-dsh-model-${crypto.randomUUID().slice(0, 8)}.yml`,
       );
-      const patchConfigLines: string[] = [];
-      if (ctx.agentProfile.modelId?.trim()) {
-        const safeModel = ctx.agentProfile.modelId.trim().replace(/['"\r\n]/g, '');
-        patchConfigLines.push(`    model: ${JSON.stringify(safeModel)}`);
-      }
-      if (hasEffort) {
-        patchConfigLines.push(`    reasoningEffort: ${JSON.stringify(effort)}`);
-      }
-      fs.writeFileSync(
-        tmpModelPatch,
-        `- id: agent-default-model\n  config:\n${patchConfigLines.join('\n')}\n`,
-        { mode: 0o600 },
-      );
+      const resolvedProvider = resolveDshDefaultProvider(profile, patchPath);
+      const yamlContent = buildDshModelPatchYaml({
+        provider: resolvedProvider,
+        model: modelId || 'deepseek-flash',
+        reasoningEffort: effort,
+      });
+      fs.writeFileSync(tmpModelPatch, yamlContent, { mode: 0o600 });
       args.push('--patch', tmpModelPatch);
     }
 
@@ -395,7 +464,12 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
         const errObj = dshError as { message: string; code?: string };
         if (errObj.code === 'MISSING_CREDENTIAL') {
           throw new Error(
-            `DeepSeek Harness 尚未配置模型凭据（可在 DeepSeek Harness 客户端内登录/保存模型配置，或在本联系人填写 DEEPSEEK_API_KEY）。原始信息：${errObj.message}`,
+            `DeepSeek Harness headless 模式尚未配置模型凭据（dsh 限制 desktop 配置仅客户端独占）。请在通讯录编辑该联系人填入可选的 DEEPSEEK_API_KEY（钥匙串加密保存），或配置 ~/.dsh/profiles/headless。(${errObj.message})`,
+          );
+        }
+        if (errObj.code === 'ACCOUNT_SIGN_IN_REQUIRED') {
+          throw new Error(
+            `DeepSeek Harness headless 账号尚未登录，或请切换回 deepseek-official 并在联系人填写可选的 DEEPSEEK_API_KEY。(${errObj.message})`,
           );
         }
         throw new Error(`DeepSeek Harness 执行失败：${errObj.message}`);

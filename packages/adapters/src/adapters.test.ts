@@ -12,13 +12,16 @@ import {
   parseCodexEventLine,
 } from './codex/codex-adapter.js';
 import {
+  buildDshModelPatchYaml,
   listDeepSeekHarnessModels,
   parseDshEventLine,
   parseDshPatchModels,
+  resolveDshDefaultProvider,
 } from './deepseek-harness/dsh-adapter.js';
 import { scanLocalAiSoftware } from './discovery.js';
 import { parseDoubaoEventLine } from './doubao/doubao-cli-adapter.js';
 import {
+  buildWorkBuddyEnv,
   parseWorkBuddyEventLine,
   parseWorkBuddyHelpModels,
 } from './workbuddy/workbuddy-adapter.js';
@@ -278,5 +281,46 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
     expect(args).toContain('gpt-5.6-terra');
     expect(args).toContain('-c');
     expect(args).toContain('model_reasoning_effort=xhigh');
+  });
+
+  it('always emits required provider in DSH model patch YAML and sets WorkBuddy config dir', () => {
+    const yaml = buildDshModelPatchYaml({
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+      reasoningEffort: 'high',
+    });
+    expect(yaml).toContain('provider: "deepseek-official"');
+    expect(yaml).toContain('model: "deepseek-flash"');
+    expect(yaml).toContain('reasoningEffort: "high"');
+
+    const yamlDefault = buildDshModelPatchYaml({
+      provider: 'deepseek-official',
+      model: 'deepseek-chat',
+      reasoningEffort: 'default',
+    });
+    expect(yamlDefault).not.toContain('reasoningEffort');
+
+    const tmpDshHome = makeTempDir('weagent-dsh-prov-');
+    const customPatch = path.join(tmpDshHome, 'custom.yml');
+    fs.writeFileSync(
+      customPatch,
+      `- id: agent-default-model\n  config:\n    provider: workbuddy\n    model: deepseek-v4.1-flash\n`,
+    );
+    expect(resolveDshDefaultProvider('headless', customPatch, tmpDshHome)).toBe(
+      'workbuddy',
+    );
+    expect(resolveDshDefaultProvider('headless', undefined, tmpDshHome)).toBe(
+      'deepseek-official',
+    );
+
+    const tmpWbHome = makeTempDir('weagent-wb-home-');
+    fs.mkdirSync(path.join(tmpWbHome, '.workbuddy'));
+    const wbEnv = buildWorkBuddyEnv(tmpWbHome, {});
+    expect(wbEnv.CODEBUDDY_CONFIG_DIR).toBe(path.join(tmpWbHome, '.workbuddy'));
+
+    const preservedEnv = buildWorkBuddyEnv(tmpWbHome, {
+      CODEBUDDY_CONFIG_DIR: '/custom/dir',
+    });
+    expect(preservedEnv.CODEBUDDY_CONFIG_DIR).toBe('/custom/dir');
   });
 });
