@@ -44,6 +44,7 @@
 | `rb-002` | `f163d8b` (`f163d8bf0067bd74202b08666950f8d13c5b31ed`) | 2026-12-13 03:47:10 -0800 | 拆分「选择模型」与「推理强度」独立按键（通讯录默认值 + 聊天框按会话覆写），支持全引擎推理强度透传与动态能力联动 | 已推送至 `origin` |
 | `rb-003` | `b6ef4a9` (`b6ef4a9115f0ea905884ade975154cd41f05c9fd`) | 2026-12-13 04:13:59 -0800 | 修复 DeepSeek Harness 临时 patch 缺少必填 `provider` 启动失败问题并补齐可选 `DEEPSEEK_API_KEY` 入口；为 WorkBuddy CLI 显式注入 `CODEBUDDY_CONFIG_DIR` 与 `/login` 引导 | 已推送至 `origin` |
 | `rb-004` | `f395264` (`f39526491e2d65d1cbbbc147ef67cb53369d4c5d`) | 2026-12-13 04:31:52 -0800 | 修正 WorkBuddy CLI 优先探测独立版 `codebuddy`、移除强制覆盖 `CODEBUDDY_CONFIG_DIR` 的问题，并给出官方 `@tencent-ai/codebuddy-code` 一键登录引导 | 已推送至 `origin` |
+| `rb-005` | `f92ba57` (`f92ba57d05076d6a58c964ac0417006465fa3d75`) | 2026-12-13 04:53:27 -0800 | 将 `GET /api/health` 改为非阻塞缓存模式防止探活超时，优化前端首屏启动链路并新增 `Failed to fetch` 中文提示与 Daemon 断线重连横幅 | 已推送至 `origin` |
 
 ---
 
@@ -129,3 +130,20 @@
   2. **保留默认 CLI 登录配置目录与更新引导文案（`workbuddy-adapter.ts`）**：
      - 移除 `buildWorkBuddyEnv()` 对 `CODEBUDDY_CONFIG_DIR` 的强制覆写（避免屏蔽 `~/.codebuddy` 中的官方 CLI 登录态）。
      - 更新授权错误提示，引导通过 `npm install -g @tencent-ai/codebuddy-code && codebuddy` 完成浏览器授权。
+
+---
+
+### `rb-005` — `f92ba57` (2026-12-13 04:53:27 -0800)
+
+- **完整 Commit Hash**: `f92ba57d05076d6a58c964ac0417006465fa3d75`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-005` 或 `git checkout f92ba57`
+  - 回退：`git reset --hard rb-005` 或 `git reset --hard f92ba57`
+- **提交范围**: 4 个文件修改（`apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **非阻塞健康检查（`apps/daemon/src/routes/health.routes.ts`）**：
+     - 为 `GET /api/health` 增加 60 秒内存缓存与后台异步刷新机制，避免每次健康探测同步等待 `agy models` 等外部 CLI（实测从 >2s 降至 ~19ms）；`GET /api/providers/health` 保持等待最新引擎探活。
+  2. **改善 `Failed to fetch` 异常提示与断线横幅（`apps/web/src/lib/api.ts`, `useAppStore.ts`, `App.tsx`）**：
+     - 为统一 API 客户端捕获网络异常，将其转为明确的中文诊断提示（含 Daemon 地址与 `pnpm dev` 重启提示）。
+     - 将 `bootstrap()` 拆分为核心列表秒级加载 + 模型与本机扫描异步补全。
+     - 当 `daemonConnected` 为 `false` 时在页面顶部展示断线提醒与“重试连接”按钮。
