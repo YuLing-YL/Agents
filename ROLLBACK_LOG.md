@@ -49,6 +49,7 @@
 | `rb-007` | `e3f9c4c` (`e3f9c4c5f2f211c40b607f0927b615ff8bac05a2`) | 2026-12-13 05:19:42 -0800 | Phase 2 前结构梳理与死代码清理：移除废弃路由/状态与死分支、合并 Daemon 校验 Schema、拆分 `ContactsView` 子组件、修正种子数据与 `gemini` CLI 发现文案 | 已推送至 `origin` |
 | `rb-008` | `726e57a` (`726e57a43b7ff9ab9f24de54a5c14684c0a957d0`) | 2026-12-13 05:28:53 -0800 | Phase 2A：内置 `agent-hub-mcp` Hub 服务、`HandoffGate` 结构化交接审批卡、Claude/Codex 按会话 MCP 注入、群聊顶部急停与 `maxHops` 设置 | 已推送至 `origin` |
 | `rb-009` | `f90dc76` (`f90dc7691a3370812b293415895fd4ef2906e612`) | 2026-12-13 05:37:00 -0800 | Phase 2B：内置 MCP 审批代理网关（`always_ask` 全覆盖）、Pure Chat 原生 MCP Function Calling 闭环、多客户端本机插件与 Skills 一键只读导入 | 已推送至 `origin` |
+| `rb-010` | `9c08d68` (`9c08d6894b67201fb093ce26cc40930f2bb8f2f5`) | 2026-12-13 05:46:53 -0800 | Agent 按需自主挂载 Skill/MCP 插件（与手动预设并行）+ 通讯录 System Prompt 默认关闭与职业卡片预设 | 已推送至 `origin` |
 
 ---
 
@@ -234,3 +235,22 @@
   4. **前端审批策略与多源过滤 UI（`PluginsView.tsx`, `ContactsView.tsx`, `RightPanel.tsx`, `api.ts`）**：
      - `PluginsView` 升级为「一键导入本机插件/Skills」并增加来源徽章与类型/来源筛选栏；`ContactsView` 为每个挂载的 MCP 服务提供「继承角色权限 / 每次询问审批 / 始终放行」信任策略选择器；`RightPanel` 展示当前生效插件的信任策略角标。
      - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含 `@weagent/mcp-hub`、`@weagent/plugin-host` 与 `apps/daemon` 全部 5 个测试文件 13 个 E2E 用例）。
+
+---
+
+### `rb-010` — `9c08d68` (2026-12-13 05:46:53 -0800)
+
+- **完整 Commit Hash**: `9c08d6894b67201fb093ce26cc40930f2bb8f2f5`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-010` 或 `git checkout 9c08d68`
+  - 回退：`git reset --hard rb-010` 或 `git reset --hard 9c08d68`
+- **提交范围**: 14 个文件修改/新增（`packages/shared`, `packages/storage`, `packages/mcp-hub`, `packages/orchestrator`, `apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **Agent 按需自主挂载 Skill 与 MCP（`packages/mcp-hub/src/tools.ts`, `server.ts`, `packages/orchestrator/src/router.ts`, `context-builder.ts`）**：
+     - 在 `agent-hub-mcp` 新增 `list_available_plugins`、`mount_plugin`、`call_mounted_mcp_tool` 3 个自主挂载工具，并按会话类型（单聊仅暴露自主挂载工具、群聊叠加协同工具）与联系人 `allowSelfMountPlugins` 开关动态过滤 `tools/list`。
+     - `ChatOrchestrator` 为开启自主挂载的 Agent 自动注入轻量 `<available_plugins_catalog>` 未挂载能力目录：挂载 `skill` 免审批即刻返回全文并写入当前会话 `pluginOverrides`；挂载 `mcp_server` 弹出聊天审批卡确认后持久化当前会话覆写并支持当回合通过 `call_mounted_mcp_tool` 直接调用（均不改动通讯录全局绑定）。
+     - 通讯录新增「允许 Agent 按需自主挂载」开关（默认开启），右侧面板展示成员当前状态角标（`按需挂载` / `仅手动`）。
+  2. **System Prompt 默认关闭 + 职业预设卡片（`packages/shared/src/role-presets.ts`, `models.ts`, `protocol.ts`, `agents.repo.ts`, `agents.routes.ts`, `ContactsView.tsx`）**：
+     - 新建联系人（含本机发现导入草稿）默认关闭「附加职业人设（System Prompt）」，保持模型原生行为。
+     - 手动开启后提供 6 个职业预设卡片（代码工程师、架构与代码审查、产品经理、测试与 QA 工程师、数据与研究分析、技术文档专家），选中即自动填充内置提示词，并附带可折叠的「查看 / 自定义提示词（可选）」高级编辑器；数据库持久化 `allowSelfMountPlugins` 与 `rolePresetId`。
+     - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含新增 [self-mount-and-role-presets.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/self-mount-and-role-presets.test.ts) 与 `@weagent/mcp-hub` 自主挂载单测）。
