@@ -48,6 +48,7 @@
 | `rb-006` | `06295d2` (`06295d212fab79340f2a4c1140a290db55478456`) | 2026-12-13 05:04:27 -0800 | 修复群聊多 `@` 顺序接力与并发竞争错乱、精准传递前一棒真实回复上下文（含首次 CLI 会话）、新增群聊成员 `@` 自动接力与 `maxHops` 防循环保护及按需「正在思考...」动态显示 | 已推送至 `origin` |
 | `rb-007` | `e3f9c4c` (`e3f9c4c5f2f211c40b607f0927b615ff8bac05a2`) | 2026-12-13 05:19:42 -0800 | Phase 2 前结构梳理与死代码清理：移除废弃路由/状态与死分支、合并 Daemon 校验 Schema、拆分 `ContactsView` 子组件、修正种子数据与 `gemini` CLI 发现文案 | 已推送至 `origin` |
 | `rb-008` | `726e57a` (`726e57a43b7ff9ab9f24de54a5c14684c0a957d0`) | 2026-12-13 05:28:53 -0800 | Phase 2A：内置 `agent-hub-mcp` Hub 服务、`HandoffGate` 结构化交接审批卡、Claude/Codex 按会话 MCP 注入、群聊顶部急停与 `maxHops` 设置 | 已推送至 `origin` |
+| `rb-009` | `f90dc76` (`f90dc7691a3370812b293415895fd4ef2906e612`) | 2026-12-13 05:37:00 -0800 | Phase 2B：内置 MCP 审批代理网关（`always_ask` 全覆盖）、Pure Chat 原生 MCP Function Calling 闭环、多客户端本机插件与 Skills 一键只读导入 | 已推送至 `origin` |
 
 ---
 
@@ -212,3 +213,24 @@
   4. **前端交接审批卡、顶部急停与 `maxHops` 设置（`HandoffCard.tsx`, `MessageBubble.tsx`, `ChatView.tsx`, `RightPanel.tsx`, `useAppStore.ts`, `api.ts`）**：
      - 新增 `HandoffCard`（待审批支持编辑指令与放行/拒绝，其他状态支持折叠展开）；在 `ChatView` 顶栏新增实时「急停」按钮，在群聊右侧「成员与插件」面板新增 `maxHops`（2/3/5/8/10 轮）选择器。
      - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含 `@weagent/mcp-hub` 单测与 `phase2a-mcp-handoff.test.ts` E2E 测试）。
+
+---
+
+### `rb-009` — `f90dc76` (2026-12-13 05:37:00 -0800)
+
+- **完整 Commit Hash**: `f90dc7691a3370812b293415895fd4ef2906e612`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-009` 或 `git checkout f90dc76`
+  - 回退：`git reset --hard rb-009` 或 `git reset --hard f90dc76`
+- **提交范围**: 20 个文件修改/新增（`packages/shared`, `packages/mcp-hub`, `packages/orchestrator`, `packages/adapters`, `packages/plugin-host`, `apps/daemon`, `apps/web`, `pnpm-lock.yaml`）
+- **变更内容摘要**:
+  1. **内置 Daemon MCP 审批代理网关（`packages/mcp-hub/src/upstream-client.ts`, `proxy.ts`, `apps/daemon/src/routes/mcp-proxy.routes.ts`, `router.ts`, `server.ts`）**：
+     - 实现支持 HTTP（JSON 与 SSE）及 Stdio 子进程传输的 `McpUpstreamClient`，并在 `McpProxyManager` 中复用连接与生命周期销毁。
+     - `ChatOrchestrator.executeAgentTurn` 对 `trustPolicy: 'always_ask'`（或 `inherit` 且 `effectiveTier === 'ask_all_writes'`）的外部 MCP 插件自动改写为 `/mcp/proxy/:pluginId` 透明代理；调用 `tools/call` 时统一挂起弹出 `ApprovalCard`，拒绝则阻断上游调用并返回明确错误信息，放行则透传执行，覆盖全 CLI Agent 与 Pure Chat 模型。
+  2. **Pure Chat 原生 MCP Function Calling 闭环（`packages/adapters/src/openai-compat/openai-adapter.ts`）**：
+     - `OpenAICompatAdapter` 自动连接群聊 `agent-hub` 及所有绑定外部 HTTP/Stdio MCP 服务、发现工具列表并转换为 OpenAI `tools` 协议，实现最多 8 轮的多轮流式 Function Calling 循环与 `ToolCallCard` 实时渲染。
+  3. **多客户端本机插件与 Skills 一键只读导入（`packages/plugin-host/src/importer.ts`, `apps/daemon/src/routes/plugins.routes.ts`）**：
+     - 新增 `parseCodexConfigTomlMcpServers` 零依赖 TOML 解析器与 `importAllLocalPlugins()`，只读扫描 Antigravity（`~/.gemini/config`）、Claude Code（`~/.claude.json`, `~/.claude/settings.json`, `~/.claude/skills`）、Codex（`~/.codex/config.toml`, `~/.codex/skills`）、WorkBuddy/CodeBuddy（`~/.codebuddy.json`, `~/.codebuddy/mcp.json`, `~/.workbuddy/mcp.json`, skills）及通用 `~/.agents/skills`，按来源打标并去重入库。
+  4. **前端审批策略与多源过滤 UI（`PluginsView.tsx`, `ContactsView.tsx`, `RightPanel.tsx`, `api.ts`）**：
+     - `PluginsView` 升级为「一键导入本机插件/Skills」并增加来源徽章与类型/来源筛选栏；`ContactsView` 为每个挂载的 MCP 服务提供「继承角色权限 / 每次询问审批 / 始终放行」信任策略选择器；`RightPanel` 展示当前生效插件的信任策略角标。
+     - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含 `@weagent/mcp-hub`、`@weagent/plugin-host` 与 `apps/daemon` 全部 5 个测试文件 13 个 E2E 用例）。
