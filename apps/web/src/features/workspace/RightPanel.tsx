@@ -541,22 +541,42 @@ export function RightPanel() {
                           本会话插件挂载覆写：
                         </div>
                         {plugins.map((p) => {
-                          const baseOn = baseBindings.some(
+                          const binding = baseBindings.find(
                             (b) => b.pluginId === p.id && b.enabled,
                           );
+                          const baseOn = Boolean(binding);
                           const effectiveOn = disabledOverride.has(p.id)
                             ? false
                             : baseOn || enabledOverride.has(p.id);
+                          const trustPolicy = binding?.trustPolicy || 'inherit';
                           return (
                             <label
                               key={p.id}
                               className="flex items-center justify-between py-0.5 cursor-pointer"
                             >
-                              <span className="truncate pr-2">
-                                {p.name}{' '}
-                                <span style={{ color: 'var(--text-muted)' }}>
+                              <span className="flex min-w-0 items-center gap-1 pr-2">
+                                <span className="truncate">{p.name}</span>
+                                <span
+                                  className="shrink-0"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
                                   ({p.kind === 'mcp_server' ? 'MCP' : 'Skill'})
                                 </span>
+                                {effectiveOn &&
+                                  p.kind === 'mcp_server' &&
+                                  trustPolicy !== 'inherit' && (
+                                    <span
+                                      className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-medium ${
+                                        trustPolicy === 'always_ask'
+                                          ? 'bg-amber-500/15 text-amber-600'
+                                          : 'bg-[#07c160]/15 text-[#07c160]'
+                                      }`}
+                                    >
+                                      {trustPolicy === 'always_ask'
+                                        ? '每次询问'
+                                        : '始终放行'}
+                                    </span>
+                                  )}
                               </span>
                               <input
                                 type="checkbox"

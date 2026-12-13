@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
+    "@weagent/mcp-hub": "workspace:*",
     "@weagent/shared": "workspace:*",
     "openai": "^4.98.0"
   },

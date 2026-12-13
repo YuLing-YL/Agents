@@ -2,6 +2,7 @@ import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { AdapterRegistry, type AgentAdapter } from '@weagent/adapters';
+import { McpProxyManager } from '@weagent/mcp-hub';
 import { ChatOrchestrator } from '@weagent/orchestrator';
 import type { ProviderType, UnifiedEvent } from '@weagent/shared';
 import {
@@ -19,6 +20,7 @@ import { registerDiscoveryRoutes } from './routes/discovery.routes.js';
 import { registerHandoffRoutes } from './routes/handoffs.routes.js';
 import { registerHealthRoutes } from './routes/health.routes.js';
 import { registerMcpHubRoutes } from './routes/mcp-hub.routes.js';
+import { registerMcpProxyRoutes } from './routes/mcp-proxy.routes.js';
 import { registerMessageRoutes } from './routes/messages.routes.js';
 import { registerPluginRoutes } from './routes/plugins.routes.js';
 import { registerProjectRoutes } from './routes/projects.routes.js';
@@ -126,6 +128,8 @@ export async function createDaemonServer(
   await registerPluginRoutes(app, ctx);
   await registerDiscoveryRoutes(app, ctx);
   await registerMcpHubRoutes(app, ctx);
+  const proxyManager = new McpProxyManager();
+  await registerMcpProxyRoutes(app, ctx, proxyManager);
 
   return {
     app,
@@ -146,6 +150,7 @@ export async function createDaemonServer(
       }
       clients.clear();
       await orchestrator.abortAll();
+      await proxyManager.disposeAll();
       await adapters.disposeAll();
       await app.close();
       dbHandle.close();

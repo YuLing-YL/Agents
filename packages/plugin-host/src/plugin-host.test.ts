@@ -8,7 +8,7 @@ import {
   createSecretStore,
   openDatabase,
 } from '@weagent/storage';
-import { importLocalAgyPlugins } from './importer.js';
+import { importAllLocalPlugins, importLocalAgyPlugins } from './importer.js';
 import { resolveAgentPluginsForSession } from './injector.js';
 
 const tempDirs: string[] = [];
@@ -125,6 +125,134 @@ describe('@weagent/plugin-host', () => {
     expect(r1Chat2.mcpServers.map((m) => m.name)).toEqual(['cloudbase']);
     expect(r1Chat2.skills.map((s) => s.name)).toEqual(['demo-skill']);
     expect(r1Chat2.fingerprint).not.toBe(r1.fingerprint);
+
+    handle.close();
+  });
+
+  it('scans Antigravity, Claude, Codex TOML, WorkBuddy, and .agents/skills read-only', () => {
+    const dataDir = makeTempDir('weagent-plugin-multi-data-');
+    const homeDir = makeTempDir('weagent-plugin-multi-home-');
+
+    // Antigravity
+    fs.mkdirSync(path.join(homeDir, '.gemini', 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
+      JSON.stringify({
+        mcpServers: { agy_http: { url: 'https://agy.example/mcp' } },
+      }),
+    );
+
+    // Claude Code
+    fs.writeFileSync(
+      path.join(homeDir, '.claude.json'),
+      JSON.stringify({
+        mcpServers: {
+          claude_fs: { command: 'npx', args: ['-y', '@mcp/claude-fs'] },
+        },
+      }),
+    );
+    fs.mkdirSync(path.join(homeDir, '.claude', 'skills', 'claude-review'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(homeDir, '.claude', 'skills', 'claude-review', 'SKILL.md'),
+      `---\nname: claude-review\ndescription: Claude code review\n---\nCheck security.`,
+    );
+
+    // Codex config.toml + skill
+    fs.mkdirSync(path.join(homeDir, '.codex', 'skills', 'codex-lint'), {
+      recursive: true,
+    });
+    const codexTomlPath = path.join(homeDir, '.codex', 'config.toml');
+    fs.writeFileSync(
+      codexTomlPath,
+      `
+model = "gpt-5"
+
+[mcp_servers.codex_context7]
+url = "https://mcp.context7.com/mcp"
+
+[mcp_servers.codex_context7.http_headers]
+Authorization = "Bearer test-token"
+
+[mcp_servers.codex_stdio]
+command = "npx"
+args = [
+  "-y",
+  "@codex/mcp"
+]
+
+[mcp_servers.codex_stdio.env]
+NODE_ENV = "production"
+`,
+    );
+    fs.writeFileSync(
+      path.join(homeDir, '.codex', 'skills', 'codex-lint', 'SKILL.md'),
+      `---\nname: codex-lint\ndescription: Codex linter\n---\nRun lint.`,
+    );
+
+    // WorkBuddy
+    fs.mkdirSync(path.join(homeDir, '.workbuddy'), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, '.workbuddy', 'mcp.json'),
+      JSON.stringify({
+        mcpServers: { wb_search: { url: 'https://wb.example/mcp' } },
+      }),
+    );
+
+    // Shared .agents/skills
+    fs.mkdirSync(path.join(homeDir, '.agents', 'skills', 'shared-rea'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(homeDir, '.agents', 'skills', 'shared-rea', 'SKILL.md'),
+      `---\nname: shared-rea\ndescription: Shared REA skill\n---\nAnalyze carefully.`,
+    );
+
+    const beforeTomlHash = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(codexTomlPath))
+      .digest('hex');
+
+    const handle = openDatabase(dataDir);
+    const secrets = createSecretStore(dataDir);
+    const repos = createRepositories(handle, secrets);
+
+    const res = importAllLocalPlugins(repos.plugins, { homeDir });
+    expect(res.imported).toBe(8);
+    expect(res.warnings).toEqual([]);
+    expect(res.bySource?.antigravity?.imported).toBe(1);
+    expect(res.bySource?.claude?.imported).toBe(2);
+    expect(res.bySource?.codex?.imported).toBe(3);
+    expect(res.bySource?.workbuddy?.imported).toBe(1);
+    expect(res.bySource?.agents_skills?.imported).toBe(1);
+
+    const codexHttp = repos.plugins.findByNameAndKind(
+      'codex_context7',
+      'mcp_server',
+    );
+    expect(codexHttp?.manifest.mcp).toMatchObject({
+      transport: 'http',
+      url: 'https://mcp.context7.com/mcp',
+      headers: { Authorization: 'Bearer test-token' },
+    });
+
+    const codexStdio = repos.plugins.findByNameAndKind(
+      'codex_stdio',
+      'mcp_server',
+    );
+    expect(codexStdio?.manifest.mcp).toMatchObject({
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@codex/mcp'],
+      env: { NODE_ENV: 'production' },
+    });
+
+    const afterTomlHash = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(codexTomlPath))
+      .digest('hex');
+    expect(afterTomlHash).toBe(beforeTomlHash);
 
     handle.close();
   });

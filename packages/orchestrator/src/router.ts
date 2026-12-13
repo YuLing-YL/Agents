@@ -11,15 +11,21 @@ import {
   type MemberActivityState,
   type Message,
   type MessageBlock,
+  type PermissionTier,
+  type ResolvedMcpServer,
   type SaveArtifactRequest,
   type SendMessageRequest,
   type ToolCallBlock,
   type UnifiedEvent,
 } from '@weagent/shared';
-import type { AgentHubToolDeps } from '@weagent/mcp-hub';
+import {
+  shouldRequirePluginApproval,
+  type AgentHubToolDeps,
+  type McpProxyDeps,
+} from '@weagent/mcp-hub';
 import type { Repositories, SecretStore } from '@weagent/storage';
 import { resolveAgentPluginsForSession } from '@weagent/plugin-host';
-import type { AdapterRegistry } from '@weagent/adapters';
+import type { AdapterRegistry, ApprovalRequestInput } from '@weagent/adapters';
 import { ApprovalGate } from './approval-gate.js';
 import { extractFileChangesArtifact } from './artifact-extractor.js';
 import {
@@ -44,6 +50,10 @@ interface ActiveRun {
   agentProfileId: string;
   messageId: string;
   controller: AbortController;
+  effectiveTier?: PermissionTier;
+  requestApproval?: (
+    req: ApprovalRequestInput,
+  ) => Promise<'approved' | 'rejected'>;
 }
 
 interface TurnExecutionOutcome {
@@ -74,6 +84,10 @@ export class ChatOrchestrator {
     string,
     QueuedStructuredHandoff[]
   >();
+  private readonly activeProxyUpstreams = new Map<
+    string,
+    { server: ResolvedMcpServer; effectiveTier: PermissionTier; runId: string }
+  >();
   private readonly writeLock = new ProjectWriteLock();
   private agentHubBaseUrl: string | null = null;
   readonly approvalGate = new ApprovalGate();
@@ -89,6 +103,53 @@ export class ChatOrchestrator {
 
   setAgentHubBaseUrl(url: string): void {
     this.agentHubBaseUrl = url.replace(/\/+$/, '');
+  }
+
+  getMcpProxyDeps(): McpProxyDeps {
+    return {
+      resolveUpstream: (ctx) => {
+        const key = `${ctx.chatId}:${ctx.agentProfileId}:${ctx.pluginId}`;
+        const entry = this.activeProxyUpstreams.get(key);
+        if (!entry) return null;
+        return {
+          server: entry.server,
+          effectiveTier: entry.effectiveTier,
+        };
+      },
+      requestPluginApproval: async (input) => {
+        let active: ActiveRun | undefined = input.runId
+          ? this.activeRuns.get(input.runId)
+          : undefined;
+        if (!active) {
+          for (const run of this.activeRuns.values()) {
+            if (
+              run.chatId === input.chatId &&
+              run.agentProfileId === input.agentProfileId
+            ) {
+              active = run;
+              break;
+            }
+          }
+        }
+        if (!active?.requestApproval) {
+          return 'rejected';
+        }
+        const decision = await active.requestApproval({
+          title: `调用插件「${input.pluginName}」工具：${input.toolName}`,
+          kind: 'mcp_tool',
+          riskLevel: 'high',
+          reason: '该 MCP 插件已配置为「每次询问审批（always_ask）」',
+          input: {
+            pluginId: input.pluginId,
+            pluginName: input.pluginName,
+            toolName: input.toolName,
+            arguments: input.toolArgs,
+          },
+        });
+        this.setMemberStatus(input.chatId, input.agentProfileId, 'running');
+        return decision;
+      },
+    };
   }
 
   getMcpHubDeps(): AgentHubToolDeps {
@@ -1137,14 +1198,15 @@ export class ChatOrchestrator {
       status: 'streaming',
     });
 
-    this.activeRuns.set(runId, {
+    const activeRunEntry: ActiveRun = {
       runId,
       pipelineId,
       chatId: chat.id,
       agentProfileId: agentProfile.id,
       messageId: assistantMsg.id,
       controller,
-    });
+    };
+    this.activeRuns.set(runId, activeRunEntry);
 
     this.emit({
       type: 'message_created',
@@ -1183,6 +1245,23 @@ export class ChatOrchestrator {
       );
     };
 
+    const runRequestApproval = (req: ApprovalRequestInput) => {
+      this.setMemberStatus(chat.id, agentProfile.id, 'waiting_approval');
+      return this.approvalGate.requestApproval({
+        runId,
+        chatId: chat.id,
+        agentProfileId: agentProfile.id,
+        messageId: assistantMsg.id,
+        req,
+        onCreated: (card) => {
+          blocks.push(card);
+          flushPersist('streaming');
+        },
+        emit: (ev) => this.emit(ev),
+      });
+    };
+    activeRunEntry.requestApproval = runRequestApproval;
+
     const appendDeltaBlock = (kind: 'text' | 'thinking', delta: string) => {
       const last = blocks[blocks.length - 1];
       if (last && last.type === kind) {
@@ -1214,6 +1293,7 @@ export class ChatOrchestrator {
         effectiveProfile.permissionTier,
         freshChat.permissionCeiling,
       );
+      activeRunEntry.effectiveTier = effectiveTier;
 
       // Acquire serial directory write lock if project-bound & agent has write capability
       if (freshChat.projectId && effectiveTier !== 'read_only') {
@@ -1274,6 +1354,41 @@ export class ChatOrchestrator {
         }
       }
 
+      // Register external MCP upstreams & rewrite always_ask servers to Daemon Approval Proxy
+      for (const s of resolvedPlugins.mcpServers) {
+        if (s.pluginId === 'builtin_agent_hub') continue;
+        this.activeProxyUpstreams.set(
+          `${chat.id}:${effectiveProfile.id}:${s.pluginId}`,
+          { server: s, effectiveTier, runId },
+        );
+      }
+      if (this.agentHubBaseUrl) {
+        resolvedPlugins.mcpServers = resolvedPlugins.mcpServers.map((s) => {
+          if (
+            s.pluginId === 'builtin_agent_hub' ||
+            !shouldRequirePluginApproval(s, effectiveTier)
+          ) {
+            return s;
+          }
+          const proxyUrl = new URL(
+            `/mcp/proxy/${encodeURIComponent(s.pluginId)}`,
+            this.agentHubBaseUrl!,
+          );
+          proxyUrl.searchParams.set('chatId', chat.id);
+          proxyUrl.searchParams.set('agentId', effectiveProfile.id);
+          if (!adapter.isStatefulSession) {
+            proxyUrl.searchParams.set('runId', runId);
+          }
+          return {
+            pluginId: s.pluginId,
+            name: s.name,
+            trustPolicy: s.trustPolicy,
+            transport: 'http',
+            url: proxyUrl.toString(),
+          };
+        });
+      }
+
       const cwd = freshChat.project?.rootPath || os.homedir();
       const apiKey = this.repos.agents.getApiKey(effectiveProfile.id);
 
@@ -1332,21 +1447,7 @@ export class ChatOrchestrator {
           }
           this.emit(event);
         },
-        requestApproval: (req) => {
-          this.setMemberStatus(chat.id, agentProfile.id, 'waiting_approval');
-          return this.approvalGate.requestApproval({
-            runId,
-            chatId: chat.id,
-            agentProfileId: agentProfile.id,
-            messageId: assistantMsg.id,
-            req,
-            onCreated: (card) => {
-              blocks.push(card);
-              flushPersist('streaming');
-            },
-            emit: (ev) => this.emit(ev),
-          });
-        },
+        requestApproval: runRequestApproval,
         requestExternalHandoff: (req) => {
           this.setMemberStatus(chat.id, agentProfile.id, 'waiting_approval');
           return this.externalHandoffGate.requestExternalHandoff({
@@ -1478,6 +1579,11 @@ export class ChatOrchestrator {
     } finally {
       if (releaseWriteLock) releaseWriteLock();
       this.activeRuns.delete(runId);
+      for (const [k, v] of this.activeProxyUpstreams.entries()) {
+        if (v.runId === runId) {
+          this.activeProxyUpstreams.delete(k);
+        }
+      }
       const updatedChat = this.repos.chats.getSummaryById(chat.id);
       if (updatedChat) {
         this.emit({ type: 'chat_updated', chat: updatedChat });

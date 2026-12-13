@@ -108,4 +108,5 @@ export interface ImportPluginsResult {
   skipped: number;
   plugins: PluginRecord[];
   warnings: string[];
+  bySource?: Record<string, { imported: number; updated: number; skipped: number }>;
 }

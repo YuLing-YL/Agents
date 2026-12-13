@@ -17,6 +17,7 @@ import {
   type AgentProfile,
   type DiscoveredSoftware,
   type PermissionTier,
+  type PluginTrustPolicy,
   type ProviderModelOption,
   type ProviderType,
   type ReasoningEffort,
@@ -105,6 +106,9 @@ export function ContactsView() {
   const [baseURL, setBaseURL] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [boundPluginIds, setBoundPluginIds] = useState<string[]>([]);
+  const [boundPluginPolicies, setBoundPluginPolicies] = useState<
+    Record<string, PluginTrustPolicy>
+  >({});
   const [saving, setSaving] = useState(false);
 
   // Ready installed local software: strictly 100% silent background CLI / local server (zero popups)
@@ -142,6 +146,7 @@ export function ContactsView() {
     setBaseURL(item.baseURL || '');
     setApiKey('');
     setBoundPluginIds([]);
+    setBoundPluginPolicies({});
     void loadProviderModels(item.providerType);
   };
 
@@ -200,6 +205,11 @@ export function ContactsView() {
     setBoundPluginIds(
       bindings.filter((b) => b.enabled).map((b) => b.pluginId),
     );
+    const nextPolicies: Record<string, PluginTrustPolicy> = {};
+    for (const b of bindings) {
+      nextPolicies[b.pluginId] = b.trustPolicy || 'inherit';
+    }
+    setBoundPluginPolicies(nextPolicies);
   }, [selected?.id, agentBindingsByAgent, creating]);
 
   const modelOptions = useMemo(() => {
@@ -374,7 +384,7 @@ export function ContactsView() {
         bindings: boundPluginIds.map((pid) => ({
           pluginId: pid,
           enabled: true,
-          trustPolicy: 'inherit',
+          trustPolicy: boundPluginPolicies[pid] || 'inherit',
         })),
       });
 
@@ -752,32 +762,62 @@ export function ContactsView() {
                 </div>
               ) : (
                 <div
-                  className="grid grid-cols-2 gap-2 rounded-lg border p-3"
+                  className="grid grid-cols-1 md:grid-cols-2 gap-2 rounded-lg border p-3"
                   style={{ borderColor: 'var(--border-color)' }}
                 >
-                  {plugins.map((p) => (
-                    <label
-                      key={p.id}
-                      className="flex items-center gap-2 rounded p-1.5 cursor-pointer hover:bg-black/5"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={boundPluginIds.includes(p.id)}
-                        onChange={() => togglePlugin(p.id)}
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">{p.name}</div>
-                        <div
-                          className="text-[10px]"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {p.kind === 'mcp_server'
-                            ? 'MCP Server'
-                            : 'Markdown Skill'}
-                        </div>
+                  {plugins.map((p) => {
+                    const checked = boundPluginIds.includes(p.id);
+                    const policy = boundPluginPolicies[p.id] || 'inherit';
+                    return (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 rounded p-1.5 hover:bg-black/5"
+                      >
+                        <label className="flex min-w-0 flex-1 items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePlugin(p.id)}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">{p.name}</div>
+                            <div
+                              className="text-[10px]"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {p.kind === 'mcp_server'
+                                ? 'MCP Server'
+                                : 'Markdown Skill'}
+                            </div>
+                          </div>
+                        </label>
+                        {checked && p.kind === 'mcp_server' && (
+                          <select
+                            value={policy}
+                            onChange={(e) =>
+                              setBoundPluginPolicies((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value as PluginTrustPolicy,
+                              }))
+                            }
+                            className="shrink-0 rounded border px-1.5 py-0.5 text-[10px] outline-none"
+                            style={{
+                              background: 'var(--bg-input)',
+                              borderColor:
+                                policy === 'always_ask'
+                                  ? 'var(--warning)'
+                                  : 'var(--border-color)',
+                            }}
+                            title="插件调用审批策略"
+                          >
+                            <option value="inherit">继承角色权限</option>
+                            <option value="always_ask">每次询问审批</option>
+                            <option value="always_allow">始终放行</option>
+                          </select>
+                        )}
                       </div>
-                    </label>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -247,6 +247,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  importAllLocalPlugins: () =>
+    request<ImportPluginsResult>('/api/plugins/import/local', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   importLocalDirPlugin: (dirPath: string, name?: string) =>
     request<{ plugin: PluginRecord }>('/api/plugins/local-dir', {
       method: 'POST',

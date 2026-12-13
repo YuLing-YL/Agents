@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   createPluginFromLocalDir,
+  importAllLocalPlugins,
   importLocalAgyPlugins,
   validatePluginManifest,
 } from '@weagent/plugin-host';
@@ -59,6 +60,26 @@ export async function registerPluginRoutes(
     return importLocalAgyPlugins(ctx.repos.plugins, {
       geminiConfigDir: body.geminiConfigDir,
     });
+  });
+
+  app.post('/api/plugins/import/local', async (req) => {
+    const schema = z.object({
+      homeDir: z.string().optional(),
+      geminiConfigDir: z.string().optional(),
+      sources: z
+        .array(
+          z.enum([
+            'antigravity',
+            'claude',
+            'codex',
+            'workbuddy',
+            'agents_skills',
+          ]),
+        )
+        .optional(),
+    });
+    const body = schema.parse(req.body || {});
+    return importAllLocalPlugins(ctx.repos.plugins, body);
   });
 
   app.post('/api/plugins/local-dir', async (req, reply) => {

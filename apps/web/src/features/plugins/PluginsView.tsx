@@ -7,13 +7,40 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { PluginRecord } from '@weagent/shared';
 import { api } from '../../lib/api';
 import { useAppStore } from '../../stores/useAppStore';
+
+const SOURCE_LABELS: Record<string, string> = {
+  antigravity: 'Antigravity',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  workbuddy: 'WorkBuddy',
+  agents_skills: 'Agent Skills',
+  local_dir: '本地目录',
+};
+
+function getSourceClient(p: PluginRecord): string {
+  const meta = p.manifest.metadata as { sourceClient?: string } | undefined;
+  if (meta?.sourceClient && SOURCE_LABELS[meta.sourceClient]) {
+    return meta.sourceClient;
+  }
+  if (p.sourceType === 'local_dir') return 'local_dir';
+  if (p.sourceType === 'imported') return 'antigravity';
+  return 'manual';
+}
+
+function getSourceBadgeLabel(p: PluginRecord): string {
+  const key = getSourceClient(p);
+  return SOURCE_LABELS[key] || (p.sourceType === 'json_form' ? '手动配置' : p.sourceType);
+}
 
 export function PluginsView() {
   const { plugins, refreshPlugins, pushToast } = useAppStore();
 
   const [importing, setImporting] = useState(false);
+  const [filterKind, setFilterKind] = useState<'all' | 'mcp_server' | 'skill'>('all');
+  const [filterSource, setFilterSource] = useState<string>('all');
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [dirModalOpen, setDirModalOpen] = useState(false);
 
@@ -31,13 +58,18 @@ export function PluginsView() {
   const [dirPath, setDirPath] = useState('');
   const [dirName, setDirName] = useState('');
 
-  const handleImportAgy = async () => {
+  const handleImportAllLocal = async () => {
     setImporting(true);
     try {
-      const res = await api.importAgyPlugins();
+      const res = await api.importAllLocalPlugins();
       await refreshPlugins();
+      const sourceBreakdown = res.bySource
+        ? Object.entries(res.bySource)
+            .map(([k, v]) => `${SOURCE_LABELS[k] || k}:${v.imported + v.updated}`)
+            .join('、')
+        : '';
       pushToast(
-        `导入完成：新增 ${res.imported} 个，更新 ${res.updated} 个（只读扫描，未改动本机配置）`,
+        `扫描导入完成：新增 ${res.imported} 个，更新 ${res.updated} 个${sourceBreakdown ? `（${sourceBreakdown}）` : ''}（只读扫描，未改动本机配置）`,
         'success',
       );
     } catch (err) {
@@ -118,6 +150,17 @@ export function PluginsView() {
     pushToast('插件已删除', 'info');
   };
 
+  const presentSources = Array.from(
+    new Set(plugins.map((p) => getSourceClient(p))),
+  );
+  const filteredPlugins = plugins.filter((p) => {
+    if (filterKind !== 'all' && p.kind !== filterKind) return false;
+    if (filterSource !== 'all' && getSourceClient(p) !== filterSource) {
+      return false;
+    }
+    return true;
+  });
+
   return (
     <div
       className="flex-1 overflow-y-auto p-6"
@@ -129,22 +172,23 @@ export function PluginsView() {
           <div className="app-no-drag">
             <h1 className="text-lg font-semibold">插件中心（隔离注入库）</h1>
             <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              所有插件按 Agent 实例或当前会话隔离注入，绝不污染本机 ~/.gemini 全局配置
+              所有插件按 Agent 实例或当前会话隔离注入，绝不污染本机 ~/.gemini / ~/.claude / ~/.codex / ~/.workbuddy 全局配置
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs app-no-drag">
             <button
-              onClick={handleImportAgy}
+              onClick={handleImportAllLocal}
               disabled={importing}
               className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 font-medium cursor-pointer hover:bg-black/5"
               style={{
                 background: 'var(--bg-panel)',
                 borderColor: 'var(--border-color)',
               }}
+              title="只读扫描本机 Antigravity / Claude Code / Codex / WorkBuddy / ~/.agents/skills"
             >
               <Download className="h-3.5 w-3.5 text-[#07c160]" />
               <span>
-                {importing ? '扫描中...' : '一键导入本机 agy MCP/Skills'}
+                {importing ? '扫描中...' : '一键导入本机插件/Skills'}
               </span>
             </button>
             <button
@@ -169,6 +213,76 @@ export function PluginsView() {
           </div>
         </div>
 
+        {/* Filter Bar */}
+        {plugins.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {[
+              { id: 'all' as const, label: `全部 (${plugins.length})` },
+              {
+                id: 'mcp_server' as const,
+                label: `MCP (${plugins.filter((p) => p.kind === 'mcp_server').length})`,
+              },
+              {
+                id: 'skill' as const,
+                label: `Skills (${plugins.filter((p) => p.kind === 'skill').length})`,
+              },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setFilterKind(item.id)}
+                className={`rounded-full px-2.5 py-1 font-medium cursor-pointer border ${
+                  filterKind === item.id ? 'border-[#07c160] text-[#07c160]' : ''
+                }`}
+                style={{
+                  background: 'var(--bg-panel)',
+                  borderColor:
+                    filterKind === item.id ? '#07c160' : 'var(--border-color)',
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+
+            {presentSources.length > 1 && (
+              <>
+                <span className="mx-1 h-3 w-px" style={{ background: 'var(--border-color)' }} />
+                <button
+                  type="button"
+                  onClick={() => setFilterSource('all')}
+                  className={`rounded-full px-2.5 py-1 cursor-pointer border ${
+                    filterSource === 'all' ? 'border-[#07c160] text-[#07c160]' : ''
+                  }`}
+                  style={{
+                    background: 'var(--bg-panel)',
+                    borderColor:
+                      filterSource === 'all' ? '#07c160' : 'var(--border-color)',
+                  }}
+                >
+                  全部来源
+                </button>
+                {presentSources.map((src) => (
+                  <button
+                    key={src}
+                    type="button"
+                    onClick={() => setFilterSource(src)}
+                    className={`rounded-full px-2.5 py-1 cursor-pointer border ${
+                      filterSource === src ? 'border-[#07c160] text-[#07c160]' : ''
+                    }`}
+                    style={{
+                      background: 'var(--bg-panel)',
+                      borderColor:
+                        filterSource === src ? '#07c160' : 'var(--border-color)',
+                    }}
+                  >
+                    {SOURCE_LABELS[src] || '手动配置'}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+
         {/* Plugin Cards */}
         {plugins.length === 0 ? (
           <div
@@ -179,11 +293,11 @@ export function PluginsView() {
               color: 'var(--text-muted)',
             }}
           >
-            暂无插件。点击右上角「一键导入本机 agy MCP/Skills」或手动添加。
+            暂无插件。点击右上角「一键导入本机插件/Skills」或手动添加。
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {plugins.map((p) => (
+            {filteredPlugins.map((p) => (
               <div
                 key={p.id}
                 className="flex flex-col justify-between rounded-xl border p-4 text-xs shadow-xs"
@@ -207,7 +321,7 @@ export function PluginsView() {
                           {p.kind === 'mcp_server'
                             ? `MCP (${p.manifest.mcp?.transport || 'stdio'})`
                             : 'Markdown Skill'}{' '}
-                          · 来源：{p.sourceType}
+                          · {getSourceBadgeLabel(p)}
                         </div>
                       </div>
                     </div>
