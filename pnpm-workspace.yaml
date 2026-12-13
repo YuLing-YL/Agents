@@ -1,0 +1,10 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+onlyBuiltDependencies:
+  - "@google/genai"
+  - "better-sqlite3"
+  - "electron"
+  - "esbuild"
+  - "protobufjs"

@@ -1,0 +1,24 @@
+{
+  "name": "weagent",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "concurrently -n daemon,web -c cyan,green \"pnpm --filter @weagent/daemon dev\" \"pnpm --filter @weagent/web dev\"",
+    "dev:daemon": "pnpm --filter @weagent/daemon dev",
+    "dev:web": "pnpm --filter @weagent/web dev",
+    "dev:desktop": "pnpm --filter @weagent/shared build && pnpm --filter @weagent/storage build && pnpm --filter @weagent/plugin-host build && pnpm --filter @weagent/adapters build && pnpm --filter @weagent/orchestrator build && pnpm --filter @weagent/daemon build && pnpm --filter @weagent/web build && pnpm --filter @weagent/desktop dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "turbo": "^2.5.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

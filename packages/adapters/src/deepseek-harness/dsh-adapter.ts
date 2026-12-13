@@ -1,0 +1,447 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type {
+  AdapterHealth,
+  PermissionTier,
+  ProviderModelOption,
+  ToolCallBlock,
+} from '@weagent/shared';
+import type {
+  AdapterRunContext,
+  AdapterTurnResult,
+  AgentAdapter,
+} from '../base.js';
+import { runDetachedCliProcess } from '../cli-process.js';
+
+const execFileAsync = promisify(execFile);
+
+const DEFAULT_DSH_PATH =
+  '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
+
+export const DEFAULT_DSH_MODELS: ProviderModelOption[] = [
+  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+  { id: 'deepseek-flash', name: 'DeepSeek Flash' },
+  { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+];
+
+export function parseDshPatchModels(yamlText: string): ProviderModelOption[] {
+  const models: ProviderModelOption[] = [];
+  const seen = new Set<string>();
+  const lines = yamlText.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i++) {
+    const idMatch = lines[i].match(/^(\s*)-\s+id:\s*['"]?([a-zA-Z0-9._-]+)['"]?\s*$/);
+    if (!idMatch) continue;
+    const baseIndent = idMatch[1].length;
+    const id = idMatch[2];
+    let name = id;
+    let hasContextWindow = false;
+
+    for (let j = i + 1; j < lines.length && j < i + 15; j++) {
+      const next = lines[j];
+      if (!next.trim()) continue;
+      const indent = next.match(/^(\s*)/)?.[1].length ?? 0;
+      if (indent <= baseIndent && next.trim().startsWith('-')) break;
+
+      if (/^\s*contextWindow:\s*\d+/.test(next)) {
+        hasContextWindow = true;
+      }
+      const nameMatch = next.match(/^\s*name:\s*['"]?([^'"\n]+)['"]?\s*$/);
+      if (nameMatch) {
+        name = nameMatch[1].trim();
+      }
+    }
+
+    if (hasContextWindow && !seen.has(id)) {
+      seen.add(id);
+      models.push({ id, name });
+    }
+  }
+  return models;
+}
+
+export function listDeepSeekHarnessModels(homeDir = os.homedir()): ProviderModelOption[] {
+  const patchFile = path.join(homeDir, '.dsh/profiles/desktop/cordis.patch.yml');
+  const merged = new Map<string, ProviderModelOption>();
+
+  if (fs.existsSync(patchFile)) {
+    try {
+      const txt = fs.readFileSync(patchFile, 'utf8');
+      for (const m of parseDshPatchModels(txt)) {
+        merged.set(m.id, m);
+      }
+    } catch {
+      // ignore read failure
+    }
+  }
+
+  for (const fallback of DEFAULT_DSH_MODELS) {
+    if (!merged.has(fallback.id)) {
+      merged.set(fallback.id, fallback);
+    }
+  }
+
+  return Array.from(merged.values());
+}
+
+export interface ParsedDshEvent {
+  sessionId?: string;
+  textDelta?: string;
+  thinkingDelta?: string;
+  toolStart?: ToolCallBlock;
+  toolEnd?: {
+    toolCallId: string;
+    status: 'completed' | 'failed';
+    output?: unknown;
+  };
+  finalText?: string;
+  errorMessage?: string;
+  errorCode?: string;
+}
+
+export function parseDshEventLine(line: string): ParsedDshEvent | null {
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const type = String(obj.type || '');
+  if (type === 'session' && typeof obj.sessionId === 'string') {
+    return { sessionId: obj.sessionId };
+  }
+
+  if (
+    type === 'text' ||
+    type === 'delta' ||
+    type === 'text_delta' ||
+    type === 'assistant_delta'
+  ) {
+    const delta =
+      typeof obj.delta === 'string'
+        ? obj.delta
+        : typeof obj.text === 'string'
+          ? obj.text
+          : '';
+    return delta ? { textDelta: delta } : null;
+  }
+
+  if (type === 'thinking' || type === 'reasoning' || type === 'thinking_delta') {
+    const delta =
+      typeof obj.delta === 'string'
+        ? obj.delta
+        : typeof obj.text === 'string'
+          ? obj.text
+          : '';
+    return delta ? { thinkingDelta: delta } : null;
+  }
+
+  if (type === 'tool_call' || type === 'tool_start') {
+    const id = String(obj.toolCallId || obj.id || `dsh_tc_${Date.now()}`);
+    return {
+      toolStart: {
+        type: 'tool_call',
+        toolCallId: id,
+        title: String(obj.title || obj.name || '工具调用'),
+        kind: String(obj.kind || obj.name || 'tool'),
+        status: 'running',
+        input: obj.input ?? obj.arguments,
+      },
+    };
+  }
+
+  if (type === 'tool_result' || type === 'tool_end') {
+    const id = String(obj.toolCallId || obj.id || '');
+    if (!id) return null;
+    return {
+      toolEnd: {
+        toolCallId: id,
+        status: obj.error ? 'failed' : 'completed',
+        output: obj.output ?? obj.result ?? obj.error,
+      },
+    };
+  }
+
+  if (type === 'final') {
+    const reason = obj.reason as
+      | { kind?: string; error?: { message?: string; code?: string } }
+      | undefined;
+    if (reason?.kind === 'error' && reason.error) {
+      return {
+        errorMessage: reason.error.message || 'DeepSeek Harness 执行出错',
+        errorCode: reason.error.code,
+      };
+    }
+    const text = typeof obj.text === 'string' ? obj.text : '';
+    return { finalText: text };
+  }
+
+  return null;
+}
+
+function mapTierToDshFlags(tier: PermissionTier): {
+  permissionMode: string;
+  approvalPolicy: 'ask' | 'never';
+} {
+  switch (tier) {
+    case 'read_only':
+      return { permissionMode: 'read-only', approvalPolicy: 'never' };
+    case 'ask_all_writes':
+      return { permissionMode: 'workspace-write', approvalPolicy: 'ask' };
+    case 'ask_high_risk':
+      return { permissionMode: 'workspace-write', approvalPolicy: 'never' };
+    case 'full_auto':
+      return { permissionMode: 'danger-full-access', approvalPolicy: 'never' };
+  }
+}
+
+export class DeepSeekHarnessAdapter implements AgentAdapter {
+  readonly providerType = 'deepseek_harness' as const;
+  readonly isStatefulSession = true;
+
+  private readonly activeControllers = new Map<string, AbortController>();
+
+  private resolveCliPath(customPath?: string): string {
+    if (customPath?.trim()) return customPath.trim();
+    if (fs.existsSync(DEFAULT_DSH_PATH)) return DEFAULT_DSH_PATH;
+    return 'dsh';
+  }
+
+  async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
+    const cliPath = this.resolveCliPath(ctx.agentProfile.config.cliPath);
+    const profile = ctx.agentProfile.config.dshProfile?.trim() || 'headless';
+    const patchPath = ctx.agentProfile.config.dshPatchPath?.trim();
+    const { permissionMode, approvalPolicy } = mapTierToDshFlags(
+      ctx.effectiveTier,
+    );
+
+    const promptParts = [
+      ctx.agentProfile.systemPrompt?.trim()
+        ? `[系统人设]\n${ctx.agentProfile.systemPrompt.trim()}`
+        : '',
+      ctx.resolvedPlugins.skillsPromptAppend?.trim(),
+      ctx.prompt,
+    ].filter(Boolean);
+    const fullPrompt = promptParts.join('\n\n');
+
+    const args: string[] = ['--profile', profile];
+    if (patchPath) {
+      args.push('--patch', patchPath);
+    }
+
+    let tmpModelPatch: string | null = null;
+    if (ctx.agentProfile.modelId?.trim()) {
+      tmpModelPatch = path.join(
+        os.tmpdir(),
+        `weagent-dsh-model-${crypto.randomUUID().slice(0, 8)}.yml`,
+      );
+      const safeModel = ctx.agentProfile.modelId.trim().replace(/['"\r\n]/g, '');
+      fs.writeFileSync(
+        tmpModelPatch,
+        `- id: agent-default-model\n  config:\n    model: ${JSON.stringify(safeModel)}\n`,
+        { mode: 0o600 },
+      );
+      args.push('--patch', tmpModelPatch);
+    }
+
+    args.push('--json');
+    if (ctx.externalSessionId) {
+      args.push('--session-id', ctx.externalSessionId);
+    }
+    args.push('--permission-mode', permissionMode);
+    args.push('--approval-policy', approvalPolicy);
+    if (ctx.cwd) {
+      args.push('--add-dir', ctx.cwd);
+    }
+    args.push(fullPrompt);
+
+    const linkedCtrl = new AbortController();
+    const onParentAbort = () => linkedCtrl.abort();
+    ctx.signal.addEventListener('abort', onParentAbort, { once: true });
+    this.activeControllers.set(ctx.runId, linkedCtrl);
+
+    let boundSessionId = ctx.externalSessionId;
+    let accumulatedText = '';
+    let streamedDelta = false;
+    let dshError: { message: string; code?: string } | null = null;
+
+    try {
+      const env = { ...process.env };
+      if (ctx.apiKey) {
+        env.DEEPSEEK_API_KEY = ctx.apiKey;
+      }
+
+      const res = await runDetachedCliProcess({
+        command: cliPath,
+        args,
+        cwd: ctx.cwd,
+        env,
+        signal: linkedCtrl.signal,
+        onStdoutLine: (line) => {
+          const parsed = parseDshEventLine(line);
+          if (!parsed) return;
+
+          if (parsed.sessionId && parsed.sessionId !== boundSessionId) {
+            boundSessionId = parsed.sessionId;
+            ctx.emit({
+              type: 'session_bound',
+              runId: ctx.runId,
+              chatId: ctx.chatId,
+              agentProfileId: ctx.agentProfile.id,
+              externalSessionId: parsed.sessionId,
+            });
+          }
+
+          if (parsed.thinkingDelta) {
+            ctx.emit({
+              type: 'thinking_delta',
+              runId: ctx.runId,
+              chatId: ctx.chatId,
+              agentProfileId: ctx.agentProfile.id,
+              messageId: ctx.messageId,
+              delta: parsed.thinkingDelta,
+            });
+          }
+
+          if (parsed.textDelta) {
+            streamedDelta = true;
+            accumulatedText += parsed.textDelta;
+            ctx.emit({
+              type: 'text_delta',
+              runId: ctx.runId,
+              chatId: ctx.chatId,
+              agentProfileId: ctx.agentProfile.id,
+              messageId: ctx.messageId,
+              delta: parsed.textDelta,
+            });
+          }
+
+          if (parsed.toolStart) {
+            ctx.emit({
+              type: 'tool_call_start',
+              runId: ctx.runId,
+              chatId: ctx.chatId,
+              agentProfileId: ctx.agentProfile.id,
+              messageId: ctx.messageId,
+              toolCall: parsed.toolStart,
+            });
+          }
+
+          if (parsed.toolEnd) {
+            ctx.emit({
+              type: 'tool_call_end',
+              runId: ctx.runId,
+              chatId: ctx.chatId,
+              agentProfileId: ctx.agentProfile.id,
+              messageId: ctx.messageId,
+              toolCallId: parsed.toolEnd.toolCallId,
+              status: parsed.toolEnd.status,
+              output: parsed.toolEnd.output,
+            });
+          }
+
+          if (parsed.errorMessage) {
+            dshError = {
+              message: parsed.errorMessage,
+              code: parsed.errorCode,
+            };
+          } else if (parsed.finalText && !streamedDelta) {
+            accumulatedText = parsed.finalText;
+            ctx.emit({
+              type: 'text_delta',
+              runId: ctx.runId,
+              chatId: ctx.chatId,
+              agentProfileId: ctx.agentProfile.id,
+              messageId: ctx.messageId,
+              delta: parsed.finalText,
+            });
+          }
+        },
+      });
+
+      if (res.aborted) {
+        return {
+          externalSessionId: boundSessionId,
+          finalText: accumulatedText,
+          aborted: true,
+        };
+      }
+
+      if (dshError) {
+        const errObj = dshError as { message: string; code?: string };
+        if (errObj.code === 'MISSING_CREDENTIAL') {
+          throw new Error(
+            `DeepSeek Harness 尚未配置模型凭据（可在 DeepSeek Harness 客户端内登录/保存模型配置，或在本联系人填写 DEEPSEEK_API_KEY）。原始信息：${errObj.message}`,
+          );
+        }
+        throw new Error(`DeepSeek Harness 执行失败：${errObj.message}`);
+      }
+
+      if (res.exitCode !== 0 && !accumulatedText) {
+        throw new Error(
+          `DeepSeek Harness 退出码 ${res.exitCode}：${res.stderr || '未知错误'}`,
+        );
+      }
+
+      return {
+        externalSessionId: boundSessionId,
+        finalText: accumulatedText,
+      };
+    } finally {
+      ctx.signal.removeEventListener('abort', onParentAbort);
+      this.activeControllers.delete(ctx.runId);
+      if (tmpModelPatch && fs.existsSync(tmpModelPatch)) {
+        try {
+          fs.unlinkSync(tmpModelPatch);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  async abort(runId: string): Promise<void> {
+    this.activeControllers.get(runId)?.abort();
+  }
+
+  async disposeAll(): Promise<void> {
+    for (const ctrl of this.activeControllers.values()) {
+      ctrl.abort();
+    }
+    this.activeControllers.clear();
+  }
+
+  async healthCheck(): Promise<AdapterHealth> {
+    const cliPath = this.resolveCliPath();
+    const models = listDeepSeekHarnessModels();
+    try {
+      const { stdout } = await execFileAsync(cliPath, ['--version'], {
+        timeout: 4000,
+      });
+      const version = stdout.trim();
+      return {
+        providerType: 'deepseek_harness',
+        available: true,
+        cliInstalled: true,
+        version,
+        message: `DeepSeek Harness CLI v${version} 已就绪`,
+        defaultModels: models,
+      };
+    } catch {
+      return {
+        providerType: 'deepseek_harness',
+        available: false,
+        cliInstalled: false,
+        message: '未检测到 DeepSeek Harness CLI (dsh)',
+        defaultModels: models,
+      };
+    }
+  }
+}

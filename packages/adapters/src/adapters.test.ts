@@ -1,0 +1,192 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { parseClaudeEventLine } from './claude/claude-adapter.js';
+import { parseCodexEventLine } from './codex/codex-adapter.js';
+import {
+  listDeepSeekHarnessModels,
+  parseDshEventLine,
+  parseDshPatchModels,
+} from './deepseek-harness/dsh-adapter.js';
+import { scanLocalAiSoftware } from './discovery.js';
+import { parseDoubaoEventLine } from './doubao/doubao-cli-adapter.js';
+import {
+  parseWorkBuddyEventLine,
+  parseWorkBuddyHelpModels,
+} from './workbuddy/workbuddy-adapter.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('local AI discovery, dynamic models & NDJSON parsers', () => {
+  it('discovers WorkBuddy CLI, DeepSeek Harness, LM Studio, Doubao bridge, and installable Doubao/Codex CLIs', async () => {
+    const appsDir = makeTempDir('weagent-apps-');
+    const homeDir = makeTempDir('weagent-home-');
+
+    fs.mkdirSync(path.join(appsDir, 'Doubao.app'));
+    fs.mkdirSync(path.join(appsDir, 'LM Studio.app'));
+
+    const wbMjs = path.join(
+      appsDir,
+      'WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs',
+    );
+    fs.mkdirSync(path.dirname(wbMjs), { recursive: true });
+    fs.writeFileSync(wbMjs, 'console.log("2.181.0");\n');
+
+    const dshBin = path.join(
+      appsDir,
+      'DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh',
+    );
+    fs.mkdirSync(path.dirname(dshBin), { recursive: true });
+    fs.writeFileSync(dshBin, '#!/bin/sh\necho "0.2.2-rc.5"\n', { mode: 0o755 });
+
+    const codexBundledBin = path.join(
+      appsDir,
+      'ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+    );
+    fs.mkdirSync(path.dirname(codexBundledBin), { recursive: true });
+    fs.writeFileSync(codexBundledBin, '#!/bin/sh\necho "codex-cli 0.171.0"\n', {
+      mode: 0o755,
+    });
+
+    const agyLocalBin = path.join(homeDir, '.local/bin/agy');
+    fs.mkdirSync(path.dirname(agyLocalBin), { recursive: true });
+    fs.writeFileSync(agyLocalBin, '#!/bin/sh\necho "1.5.29"\n', { mode: 0o755 });
+
+    fs.mkdirSync(path.join(homeDir, '.codex'));
+
+    const results = await scanLocalAiSoftware({
+      applicationsDir: appsDir,
+      homeDir,
+      skipNetworkProbes: true,
+    });
+
+    const wb = results.find((r) => r.id === 'workbuddy');
+    expect(wb?.ready).toBe(true);
+    expect(wb?.category).toBe('ready_cli');
+    expect(wb?.providerType).toBe('workbuddy');
+    expect(wb?.binaryPath).toBe(wbMjs);
+
+    const dsh = results.find((r) => r.id === 'deepseek_harness');
+    expect(dsh?.ready).toBe(true);
+    expect(dsh?.category).toBe('ready_cli');
+    expect(dsh?.binaryPath).toBe(dshBin);
+    expect(dsh?.availableModels.length).toBeGreaterThan(0);
+
+    const doubaoCli = results.find((r) => r.id === 'doubao_cli');
+    expect(doubaoCli?.providerType).toBe('doubao_cli');
+    expect(doubaoCli?.category).toBe('installable_cli');
+
+    const doubaoApp = results.find((r) => r.id === 'doubao_desktop');
+    expect(doubaoApp?.ready).toBe(true);
+    expect(doubaoApp?.category).toBe('ready_desktop_bridge');
+    expect(doubaoApp?.supportsArkApiSwitch).toBe(true);
+
+    const lm = results.find((r) => r.id === 'lm_studio');
+    expect(lm?.ready).toBe(true);
+    expect(lm?.authMode).toBe('local_server');
+
+    const codex = results.find((r) => r.id === 'codex');
+    expect(codex?.ready).toBe(true);
+    expect(codex?.category).toBe('ready_cli');
+    expect(codex?.binaryPath).toBe(codexBundledBin);
+    expect(codex?.detectedConfigDir).toBe(path.join(homeDir, '.codex'));
+
+    const geminiAgy = results.find((r) => r.id === 'gemini_agy');
+    expect(geminiAgy?.ready).toBe(true);
+    expect(geminiAgy?.category).toBe('ready_cli');
+    expect(geminiAgy?.providerType).toBe('antigravity');
+    expect(geminiAgy?.defaultKind).toBe('chat');
+    expect(geminiAgy?.defaultPermissionTier).toBe('read_only');
+  });
+
+  it('parses DeepSeek Harness cordis.patch.yml models while ignoring plugin IDs', () => {
+    const sampleYaml = `
+- id: ui-chat
+  name: "@deepseek-ai/dsh-client-ui-chat"
+  config:
+    transcriptView: standard
+- id: deepseek-v4.1-flash
+  name: DeepSeek-V4.1-Flash
+  contextWindow: 1000000
+- id: glm-5.4
+  name: GLM-5.4
+  contextWindow: 1000000
+`;
+    const parsed = parseDshPatchModels(sampleYaml);
+    expect(parsed).toEqual([
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' },
+      { id: 'glm-5.4', name: 'GLM-5.4' },
+    ]);
+
+    const tmpHome = makeTempDir('weagent-dsh-home-');
+    const patchPath = path.join(
+      tmpHome,
+      '.dsh/profiles/desktop/cordis.patch.yml',
+    );
+    fs.mkdirSync(path.dirname(patchPath), { recursive: true });
+    fs.writeFileSync(patchPath, sampleYaml);
+    const allModels = listDeepSeekHarnessModels(tmpHome);
+    expect(allModels.some((m) => m.id === 'glm-5.4')).toBe(true);
+    expect(allModels.some((m) => m.id === 'deepseek-chat')).toBe(true);
+  });
+
+  it('parses WorkBuddy help models and WorkBuddy/Doubao/DSH/Codex/Claude NDJSON events', () => {
+    const helpOut =
+      '  --model <model>   Currently supported: (auto, glm-5v-turbo, kimi-k2.5, deepseek-v3-2-volc)';
+    const wbModels = parseWorkBuddyHelpModels(helpOut);
+    expect(wbModels.map((m) => m.id)).toEqual([
+      'auto',
+      'glm-5v-turbo',
+      'kimi-k2.5',
+      'deepseek-v3-2-volc',
+    ]);
+
+    const wbInit = parseWorkBuddyEventLine(
+      '{"type":"system","subtype":"init","session_id":"wb_sess_1"}',
+    );
+    expect(wbInit?.sessionId).toBe('wb_sess_1');
+
+    const wbErr = parseWorkBuddyEventLine(
+      '{"type":"result","is_error":true,"errors":["Authentication required"]}',
+    );
+    expect(wbErr?.isError).toBe(true);
+    expect(wbErr?.errors).toEqual(['Authentication required']);
+
+    expect(
+      parseDoubaoEventLine(
+        '{"type":"text","session_id":"db_1","delta":"hello doubao"}',
+      ),
+    ).toMatchObject({ sessionId: 'db_1', textDelta: 'hello doubao' });
+
+    expect(
+      parseDshEventLine(
+        '{"type":"session","sessionId":"session-123","cwd":"/tmp"}',
+      )?.sessionId,
+    ).toBe('session-123');
+
+    expect(
+      parseCodexEventLine('{"type":"thread.started","thread_id":"th_99"}')
+        ?.sessionId,
+    ).toBe('th_99');
+
+    const claudeEv = parseClaudeEventLine(
+      '{"type":"assistant","session_id":"cc_1","message":{"content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"claude ok"}]}}',
+    );
+    expect(claudeEv?.sessionId).toBe('cc_1');
+    expect(claudeEv?.thinkingDeltas).toEqual(['hmm']);
+    expect(claudeEv?.textDeltas).toEqual(['claude ok']);
+  });
+});

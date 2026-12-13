@@ -1,0 +1,12 @@
+appId: com.weagent.desktop
+productName: WeAgent
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+    - zip

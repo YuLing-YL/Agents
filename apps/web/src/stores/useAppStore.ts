@@ -1,0 +1,733 @@
+import { create } from 'zustand';
+import type {
+  AgentPluginBinding,
+  AgentProfile,
+  Artifact,
+  ChatSummary,
+  DiscoveredSoftware,
+  FileTreeNode,
+  HealthResponse,
+  MemberActivityState,
+  Message,
+  MessageBlock,
+  PluginRecord,
+  Project,
+  ProviderModelOption,
+  ProviderType,
+  ToolCallBlock,
+  UnifiedEvent,
+} from '@weagent/shared';
+import { api } from '../lib/api';
+
+export type NavTab = 'chats' | 'contacts' | 'plugins' | 'projects';
+export type RightTab = 'artifacts' | 'files' | 'settings';
+
+export interface ToastItem {
+  id: string;
+  text: string;
+  kind: 'info' | 'success' | 'error';
+}
+
+interface AppState {
+  theme: 'light' | 'dark';
+  daemonConnected: boolean;
+  health: HealthResponse | null;
+  agyModels: Array<{ id: string; name: string }>;
+  activeNav: NavTab;
+  rightPanelOpen: boolean;
+  rightTab: RightTab;
+
+  projects: Project[];
+  agents: AgentProfile[];
+  chats: ChatSummary[];
+  plugins: PluginRecord[];
+  activeChatId: string | null;
+
+  messagesByChat: Record<string, Message[]>;
+  artifactsByProject: Record<string, Artifact[]>;
+  filesByProject: Record<string, FileTreeNode[]>;
+  agentBindingsByAgent: Record<string, AgentPluginBinding[]>;
+
+  runningRunsByChat: Record<string, string[]>;
+  memberStates: Record<string, MemberActivityState>;
+  quotedArtifactsByChat: Record<string, Artifact[]>;
+  toasts: ToastItem[];
+
+  discoveredSoftware: DiscoveredSoftware[];
+  discoveryScanning: boolean;
+  discoveryModalOpen: boolean;
+  pendingContactDraft: DiscoveredSoftware | null;
+  modelsByProvider: Record<string, ProviderModelOption[]>;
+  loadingModelsFor: string | null;
+
+  setTheme: (theme: 'light' | 'dark') => void;
+  toggleTheme: () => void;
+  setDaemonConnected: (connected: boolean) => void;
+  setActiveNav: (nav: NavTab) => void;
+  setRightPanelOpen: (open: boolean) => void;
+  setRightTab: (tab: RightTab) => void;
+  pushToast: (text: string, kind?: ToastItem['kind']) => void;
+  dismissToast: (id: string) => void;
+
+  bootstrap: () => Promise<void>;
+  refreshHealth: () => Promise<void>;
+  refreshAgents: () => Promise<void>;
+  refreshChats: () => Promise<void>;
+  refreshProjects: () => Promise<void>;
+  refreshPlugins: () => Promise<void>;
+  loadAgentBindings: (agentId: string) => Promise<void>;
+
+  selectChat: (chatId: string) => Promise<void>;
+  loadProjectContext: (projectId: string) => Promise<void>;
+
+  addQuotedArtifact: (chatId: string, artifact: Artifact) => void;
+  removeQuotedArtifact: (chatId: string, artifactId: string) => void;
+  clearQuotedArtifacts: (chatId: string) => void;
+
+  setDiscoveryModalOpen: (open: boolean) => void;
+  scanLocalAi: () => Promise<void>;
+  loadProviderModels: (
+    providerType: ProviderType,
+    force?: boolean,
+  ) => Promise<void>;
+  startCreateContactFromSoftware: (item: DiscoveredSoftware) => void;
+  startCreateManualApiContact: (
+    preset: 'openai_compat' | 'doubao_ark' | 'gemini_sdk' | 'deepseek_api',
+  ) => void;
+  clearPendingContactDraft: () => void;
+
+  handleWsEvent: (event: UnifiedEvent) => void;
+}
+
+const savedTheme =
+  (typeof localStorage !== 'undefined' &&
+    (localStorage.getItem('weagent_theme') as 'light' | 'dark' | null)) ||
+  'light';
+
+if (typeof document !== 'undefined') {
+  document.documentElement.setAttribute('data-theme', savedTheme);
+}
+
+function syncDesktopBadge(chats: ChatSummary[]) {
+  const total = chats.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
+  window.weagentDesktop?.setBadgeCount(total).catch(() => {});
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  theme: savedTheme,
+  daemonConnected: false,
+  health: null,
+  agyModels: [],
+  activeNav: 'chats',
+  rightPanelOpen: true,
+  rightTab: 'artifacts',
+
+  projects: [],
+  agents: [],
+  chats: [],
+  plugins: [],
+  activeChatId: null,
+
+  messagesByChat: {},
+  artifactsByProject: {},
+  filesByProject: {},
+  agentBindingsByAgent: {},
+
+  runningRunsByChat: {},
+  memberStates: {},
+  quotedArtifactsByChat: {},
+  toasts: [],
+
+  discoveredSoftware: [],
+  discoveryScanning: false,
+  discoveryModalOpen: false,
+  pendingContactDraft: null,
+  modelsByProvider: {},
+  loadingModelsFor: null,
+
+  setTheme: (theme) => {
+    localStorage.setItem('weagent_theme', theme);
+    document.documentElement.setAttribute('data-theme', theme);
+    set({ theme });
+  },
+
+  toggleTheme: () => {
+    const next = get().theme === 'light' ? 'dark' : 'light';
+    get().setTheme(next);
+  },
+
+  setDaemonConnected: (connected) => {
+    set({ daemonConnected: connected });
+    if (connected) {
+      void get().bootstrap();
+    }
+  },
+
+  setActiveNav: (nav) => set({ activeNav: nav }),
+  setRightPanelOpen: (open) => set({ rightPanelOpen: open }),
+  setRightTab: (tab) => set({ rightTab: tab }),
+
+  pushToast: (text, kind = 'info') => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({ toasts: [...s.toasts, { id, text, kind }] }));
+    window.setTimeout(() => {
+      get().dismissToast(id);
+    }, 3500);
+  },
+
+  dismissToast: (id) => {
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
+
+  bootstrap: async () => {
+    try {
+      const [health, projRes, agentRes, chatRes, pluginRes, modelsRes, discRes] =
+        await Promise.all([
+          api.health(),
+          api.listProjects(),
+          api.listAgents(),
+          api.listChats(),
+          api.listPlugins(),
+          api.listAntigravityModels(),
+          api.discoverLocalAi().catch(() => ({ scannedAt: Date.now(), items: [] })),
+        ]);
+      syncDesktopBadge(chatRes.chats);
+      set((s) => ({
+        health,
+        projects: projRes.projects,
+        agents: agentRes.agents,
+        chats: chatRes.chats,
+        plugins: pluginRes.plugins,
+        agyModels: modelsRes.models,
+        discoveredSoftware: discRes.items,
+        modelsByProvider: {
+          ...s.modelsByProvider,
+          antigravity: modelsRes.models,
+        },
+      }));
+
+      const currentActive = get().activeChatId;
+      const targetChat =
+        chatRes.chats.find((c) => c.id === currentActive) || chatRes.chats[0];
+      if (targetChat) {
+        await get().selectChat(targetChat.id);
+      }
+    } catch {
+      // Daemon might still be starting
+    }
+  },
+
+  refreshHealth: async () => {
+    try {
+      const health = await api.health();
+      set({ health });
+    } catch {
+      // ignore
+    }
+  },
+
+  refreshAgents: async () => {
+    const { agents } = await api.listAgents();
+    set({ agents });
+  },
+
+  refreshChats: async () => {
+    const { chats } = await api.listChats();
+    syncDesktopBadge(chats);
+    set({ chats });
+  },
+
+  refreshProjects: async () => {
+    const { projects } = await api.listProjects();
+    set({ projects });
+  },
+
+  refreshPlugins: async () => {
+    const { plugins } = await api.listPlugins();
+    set({ plugins });
+  },
+
+  loadAgentBindings: async (agentId) => {
+    const { bindings } = await api.getAgentPlugins(agentId);
+    set((s) => ({
+      agentBindingsByAgent: { ...s.agentBindingsByAgent, [agentId]: bindings },
+    }));
+  },
+
+  selectChat: async (chatId) => {
+    set({ activeChatId: chatId, activeNav: 'chats' });
+    try {
+      const [{ messages }, readRes] = await Promise.all([
+        api.listMessages(chatId),
+        api.markChatRead(chatId),
+      ]);
+      set((s) => {
+        const nextChats = s.chats.map((c) =>
+          c.id === chatId ? readRes.chat : c,
+        );
+        syncDesktopBadge(nextChats);
+        return {
+          messagesByChat: { ...s.messagesByChat, [chatId]: messages },
+          chats: nextChats,
+        };
+      });
+      if (readRes.chat.projectId) {
+        await get().loadProjectContext(readRes.chat.projectId);
+      }
+    } catch (err) {
+      get().pushToast(
+        err instanceof Error ? err.message : '加载会话失败',
+        'error',
+      );
+    }
+  },
+
+  loadProjectContext: async (projectId) => {
+    try {
+      const [artRes, filesRes] = await Promise.all([
+        api.getProjectArtifacts(projectId),
+        api.getProjectFiles(projectId),
+      ]);
+      set((s) => ({
+        artifactsByProject: {
+          ...s.artifactsByProject,
+          [projectId]: artRes.artifacts,
+        },
+        filesByProject: {
+          ...s.filesByProject,
+          [projectId]: filesRes.tree,
+        },
+      }));
+    } catch {
+      // ignore
+    }
+  },
+
+  addQuotedArtifact: (chatId, artifact) => {
+    set((s) => {
+      const existing = s.quotedArtifactsByChat[chatId] || [];
+      if (existing.some((a) => a.id === artifact.id)) return s;
+      return {
+        quotedArtifactsByChat: {
+          ...s.quotedArtifactsByChat,
+          [chatId]: [...existing, artifact],
+        },
+      };
+    });
+  },
+
+  removeQuotedArtifact: (chatId, artifactId) => {
+    set((s) => ({
+      quotedArtifactsByChat: {
+        ...s.quotedArtifactsByChat,
+        [chatId]: (s.quotedArtifactsByChat[chatId] || []).filter(
+          (a) => a.id !== artifactId,
+        ),
+      },
+    }));
+  },
+
+  clearQuotedArtifacts: (chatId) => {
+    set((s) => ({
+      quotedArtifactsByChat: {
+        ...s.quotedArtifactsByChat,
+        [chatId]: [],
+      },
+    }));
+  },
+
+  setDiscoveryModalOpen: (open) => {
+    set({ discoveryModalOpen: open });
+    if (open && get().discoveredSoftware.length === 0) {
+      void get().scanLocalAi();
+    }
+  },
+
+  scanLocalAi: async () => {
+    set({ discoveryScanning: true });
+    try {
+      const res = await api.discoverLocalAi();
+      set({ discoveredSoftware: res.items });
+    } catch (err) {
+      get().pushToast(
+        err instanceof Error ? err.message : '扫描本机 AI 失败',
+        'error',
+      );
+    } finally {
+      set({ discoveryScanning: false });
+    }
+  },
+
+  loadProviderModels: async (providerType, force = false) => {
+    if (!force && get().modelsByProvider[providerType]?.length) {
+      return;
+    }
+    set({ loadingModelsFor: providerType });
+    try {
+      const res = await api.listProviderModels(providerType);
+      set((s) => ({
+        modelsByProvider: {
+          ...s.modelsByProvider,
+          [providerType]: res.models,
+        },
+      }));
+    } catch {
+      // keep existing fallback
+    } finally {
+      set((s) => ({
+        loadingModelsFor:
+          s.loadingModelsFor === providerType ? null : s.loadingModelsFor,
+      }));
+    }
+  },
+
+  startCreateContactFromSoftware: (item) => {
+    set({
+      pendingContactDraft: item,
+      discoveryModalOpen: false,
+      activeNav: 'contacts',
+    });
+  },
+
+  startCreateManualApiContact: (preset) => {
+    const drafts: Record<
+      'openai_compat' | 'doubao_ark' | 'gemini_sdk' | 'deepseek_api',
+      DiscoveredSoftware
+    > = {
+      doubao_ark: {
+        id: 'manual_doubao_ark',
+        name: '豆包 (火山方舟 API)',
+        avatar: '豆',
+        category: 'installable_cli',
+        providerType: 'openai_compat',
+        authMode: 'api_key',
+        providerPreset: 'doubao_ark',
+        installed: false,
+        ready: false,
+        baseURL: 'https://ark.cn-beijing.volces.com/api/v3',
+        defaultKind: 'chat',
+        defaultModelId: 'doubao-1.5-pro-32k',
+        availableModels: [
+          { id: 'doubao-1.5-pro-32k', name: 'Doubao 1.5 Pro 32K' },
+          { id: 'doubao-1.5-thinking-pro', name: 'Doubao 1.5 Thinking Pro' },
+          { id: 'doubao-seed-code', name: 'Doubao Seed Code' },
+        ],
+        defaultPermissionTier: 'read_only',
+        defaultSystemPrompt: '你是基于火山方舟 API 的豆包智能助手。',
+        statusMessage: '使用火山方舟 OpenAI 兼容接口全自动流式对话',
+      },
+      deepseek_api: {
+        id: 'manual_deepseek_api',
+        name: 'DeepSeek 官方 API',
+        avatar: 'DS',
+        category: 'installable_cli',
+        providerType: 'openai_compat',
+        authMode: 'api_key',
+        providerPreset: 'deepseek_api',
+        installed: false,
+        ready: false,
+        baseURL: 'https://api.deepseek.com/v1',
+        defaultKind: 'chat',
+        defaultModelId: 'deepseek-chat',
+        availableModels: [
+          { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+          { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner (R1)' },
+        ],
+        defaultPermissionTier: 'read_only',
+        defaultSystemPrompt: '你是 DeepSeek AI 助手，擅长推理与编程解答。',
+        statusMessage: '使用 DeepSeek 官方 API Key 接口',
+      },
+      openai_compat: {
+        id: 'manual_openai_compat',
+        name: 'OpenAI 兼容接口',
+        avatar: 'OA',
+        category: 'installable_cli',
+        providerType: 'openai_compat',
+        authMode: 'api_key',
+        providerPreset: 'custom',
+        installed: false,
+        ready: false,
+        baseURL: 'https://api.openai.com/v1',
+        defaultKind: 'chat',
+        defaultModelId: 'gpt-4o-mini',
+        availableModels: [
+          { id: 'gpt-4o-mini', name: 'GPT-4o Mini' },
+          { id: 'gpt-4o', name: 'GPT-4o' },
+        ],
+        defaultPermissionTier: 'read_only',
+        defaultSystemPrompt: '你是通用 OpenAI 兼容助手。',
+        statusMessage: '兼容 GPT / Qwen / 各类中转站 API',
+      },
+      gemini_sdk: {
+        id: 'manual_gemini_sdk',
+        name: 'Gemini (官方 SDK)',
+        avatar: 'GM',
+        category: 'installable_cli',
+        providerType: 'gemini',
+        authMode: 'api_key',
+        installed: false,
+        ready: false,
+        defaultKind: 'chat',
+        defaultModelId: 'gemini-2.5-flash',
+        availableModels: [
+          { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+          { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+        ],
+        defaultPermissionTier: 'read_only',
+        defaultSystemPrompt: '你是 Gemini 技术顾问。',
+        statusMessage: '使用 Google @google/genai SDK + API Key',
+      },
+    };
+    set({
+      pendingContactDraft: drafts[preset],
+      discoveryModalOpen: false,
+      activeNav: 'contacts',
+    });
+  },
+
+  clearPendingContactDraft: () => {
+    set({ pendingContactDraft: null });
+  },
+
+  handleWsEvent: (event) => {
+    if (event.type === 'hello' || event.type === 'pong') return;
+
+    if (event.type === 'chat_updated') {
+      set((s) => {
+        const exists = s.chats.some((c) => c.id === event.chat.id);
+        let nextChats = exists
+          ? s.chats.map((c) => (c.id === event.chat.id ? event.chat : c))
+          : [event.chat, ...s.chats];
+
+        // If user is currently viewing this chat, keep unreadCount visually 0 and mark read
+        if (s.activeChatId === event.chat.id && event.chat.unreadCount > 0) {
+          nextChats = nextChats.map((c) =>
+            c.id === event.chat.id ? { ...c, unreadCount: 0 } : c,
+          );
+          void api.markChatRead(event.chat.id).catch(() => {});
+        }
+
+        nextChats.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return b.updatedAt - a.updatedAt;
+        });
+        syncDesktopBadge(nextChats);
+        return { chats: nextChats };
+      });
+      return;
+    }
+
+    if (event.type === 'member_status_changed') {
+      set((s) => ({
+        memberStates: {
+          ...s.memberStates,
+          [`${event.chatId}:${event.agentProfileId}`]: event.state,
+        },
+      }));
+      return;
+    }
+
+    if (event.type === 'artifact_created') {
+      if (event.projectId) {
+        set((s) => {
+          const prev = s.artifactsByProject[event.projectId!] || [];
+          if (prev.some((a) => a.id === event.artifact.id)) return s;
+          return {
+            artifactsByProject: {
+              ...s.artifactsByProject,
+              [event.projectId!]: [event.artifact, ...prev],
+            },
+          };
+        });
+      }
+      return;
+    }
+
+    if (event.type === 'message_created') {
+      set((s) => {
+        const prev = s.messagesByChat[event.chatId] || [];
+        if (prev.some((m) => m.id === event.message.id)) return s;
+        return {
+          messagesByChat: {
+            ...s.messagesByChat,
+            [event.chatId]: [...prev, event.message],
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'run_started') {
+      set((s) => {
+        const prev = s.runningRunsByChat[event.chatId] || [];
+        if (prev.includes(event.runId)) return s;
+        return {
+          runningRunsByChat: {
+            ...s.runningRunsByChat,
+            [event.chatId]: [...prev, event.runId],
+          },
+        };
+      });
+      return;
+    }
+
+    const updateMessage = (
+      chatId: string,
+      messageId: string,
+      updater: (msg: Message) => Message,
+    ) => {
+      set((s) => {
+        const list = s.messagesByChat[chatId];
+        if (!list) return s;
+        return {
+          messagesByChat: {
+            ...s.messagesByChat,
+            [chatId]: list.map((m) => (m.id === messageId ? updater(m) : m)),
+          },
+        };
+      });
+    };
+
+    if (event.type === 'text_delta' || event.type === 'thinking_delta') {
+      const kind = event.type === 'text_delta' ? 'text' : 'thinking';
+      updateMessage(event.chatId, event.messageId, (msg) => {
+        const nextBlocks = [...msg.blocks];
+        const last = nextBlocks[nextBlocks.length - 1];
+        if (last && last.type === kind) {
+          nextBlocks[nextBlocks.length - 1] = {
+            ...last,
+            text: last.text + event.delta,
+          };
+        } else {
+          nextBlocks.push({ type: kind, text: event.delta });
+        }
+        return { ...msg, blocks: nextBlocks };
+      });
+      return;
+    }
+
+    if (event.type === 'tool_call_start') {
+      updateMessage(event.chatId, event.messageId, (msg) => ({
+        ...msg,
+        blocks: [...msg.blocks, event.toolCall],
+      }));
+      return;
+    }
+
+    if (event.type === 'tool_call_update' || event.type === 'tool_call_end') {
+      updateMessage(event.chatId, event.messageId, (msg) => ({
+        ...msg,
+        blocks: msg.blocks.map((b): MessageBlock => {
+          if (b.type === 'tool_call' && b.toolCallId === event.toolCallId) {
+            const updated: ToolCallBlock = {
+              ...b,
+              status: event.status,
+              title:
+                event.type === 'tool_call_update' && event.title
+                  ? event.title
+                  : b.title,
+              output: event.output !== undefined ? event.output : b.output,
+              locations: event.locations ?? b.locations,
+            };
+            return updated;
+          }
+          return b;
+        }),
+      }));
+      return;
+    }
+
+    if (event.type === 'approval_required') {
+      updateMessage(event.chatId, event.messageId, (msg) => ({
+        ...msg,
+        blocks: [...msg.blocks, event.approval],
+      }));
+      return;
+    }
+
+    if (event.type === 'approval_resolved') {
+      updateMessage(event.chatId, event.messageId, (msg) => ({
+        ...msg,
+        blocks: msg.blocks.map((b) =>
+          b.type === 'approval_card' && b.approvalId === event.approvalId
+            ? { ...b, status: event.status, resolvedAt: Date.now() }
+            : b,
+        ),
+      }));
+      return;
+    }
+
+    if (event.type === 'external_handoff_required') {
+      updateMessage(event.chatId, event.messageId, (msg) => ({
+        ...msg,
+        blocks: [...msg.blocks, event.handoff],
+      }));
+      return;
+    }
+
+    if (event.type === 'external_handoff_resolved') {
+      updateMessage(event.chatId, event.messageId, (msg) => ({
+        ...msg,
+        blocks: msg.blocks.map((b) =>
+          b.type === 'external_handoff_card' && b.handoffId === event.handoffId
+            ? { ...b, status: event.status, resolvedAt: Date.now() }
+            : b,
+        ),
+      }));
+      return;
+    }
+
+    if (
+      event.type === 'message_completed' ||
+      event.type === 'run_error' ||
+      event.type === 'run_aborted'
+    ) {
+      set((s) => {
+        const nextRuns = (s.runningRunsByChat[event.chatId] || []).filter(
+          (id) => id !== event.runId,
+        );
+        const list = s.messagesByChat[event.chatId] || [];
+        let nextList = list;
+
+        if (event.type === 'message_completed') {
+          nextList = list.map((m) =>
+            m.id === event.message.id ? event.message : m,
+          );
+        } else if (event.type === 'run_aborted') {
+          nextList = list.map((m) =>
+            m.id === event.messageId ? { ...m, status: 'aborted' } : m,
+          );
+        } else if (event.type === 'run_error') {
+          nextList = list.map((m) =>
+            m.id === event.messageId
+              ? {
+                  ...m,
+                  status: 'error',
+                  blocks: [
+                    ...m.blocks,
+                    { type: 'text', text: `\n\n[执行出错] ${event.error}` },
+                  ],
+                }
+              : m,
+          );
+        }
+
+        return {
+          runningRunsByChat: {
+            ...s.runningRunsByChat,
+            [event.chatId]: nextRuns,
+          },
+          messagesByChat: {
+            ...s.messagesByChat,
+            [event.chatId]: nextList,
+          },
+        };
+      });
+
+      const activeChat = get().chats.find((c) => c.id === event.chatId);
+      if (activeChat?.projectId) {
+        void get().loadProjectContext(activeChat.projectId);
+      }
+    }
+  },
+}));
