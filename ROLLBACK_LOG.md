@@ -51,6 +51,7 @@
 | `rb-009` | `f90dc76` (`f90dc7691a3370812b293415895fd4ef2906e612`) | 2026-12-13 05:37:00 -0800 | Phase 2B：内置 MCP 审批代理网关（`always_ask` 全覆盖）、Pure Chat 原生 MCP Function Calling 闭环、多客户端本机插件与 Skills 一键只读导入 | 已推送至 `origin` |
 | `rb-010` | `9c08d68` (`9c08d6894b67201fb093ce26cc40930f2bb8f2f5`) | 2026-12-13 05:46:53 -0800 | Agent 按需自主挂载 Skill/MCP 插件（与手动预设并行）+ 通讯录 System Prompt 默认关闭与职业卡片预设 | 已推送至 `origin` |
 | `rb-011` | `603e47f` (`603e47f84c1e6faaadffdaa161061670712b2a97`) | 2026-12-13 05:56:07 -0800 | 稳定性加固 + 体验打磨 + 路线图更新：审批超时自动释放写锁、MCP 45 秒提醒与本会话放行、MCP 连接池与目录去重、进程树清理测试及 Phase 3 规划更新 | 已推送至 `origin` |
+| `rb-012` | `1cdf5ad` (`1cdf5ade28c137584df770684832e3e9621fe8f8`) | 2026-12-13 17:16:12 -0800 | 完整适配本机官方豆包 CLI (`@bytedance/doubao-cli` v2.40)：动态拉取 18 个模型与推理强度、修复 `stream_event` / `[cli-chat]` 日志解析、支持 `-p -` 管道传参与四档权限映射 | 已推送至 `origin` |
 
 ---
 
@@ -279,3 +280,20 @@
   4. **规划文档更新（[PROJECT_PLAN.md](file:///Users/yuling/code/Agents/PROJECT_PLAN.md)）**：
      - 勾选同步 Phase 0 / 1 / 2 实际完成状态，写入 Phase 3 五步推荐推进顺序及「7.1 后续可选拓展功能池（Post-Phase 3 Backlog）」。
      - 全量验证 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过（含新增 [hardening-approval-and-pool.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/hardening-approval-and-pool.test.ts) 与 `McpClientPool` / 进程树清理测试）。
+
+---
+
+### `rb-012` — `1cdf5ad` (2026-12-13 17:16:12 -0800)
+
+- **完整 Commit Hash**: `1cdf5ade28c137584df770684832e3e9621fe8f8`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-012` 或 `git checkout 1cdf5ad`
+  - 回退：`git reset --hard rb-012` 或 `git reset --hard 1cdf5ad`
+- **提交范围**: 5 个文件修改（`packages/adapters/src/doubao/doubao-cli-adapter.ts`, `discovery.ts`, `registry.ts`, `adapters.test.ts`, `apps/web/src/features/contacts/ContactsView.tsx`）
+- **变更内容摘要**:
+  1. **对齐 `@bytedance/doubao-cli` v2.40.2 真实协议（`doubao-cli-adapter.ts`）**：
+     - 新增 `resolveDoubaoCliPath()` 自动探测 `~/.npm-global/bin/doubao` 等本机安装路径；使用 `buildDoubaoExecArgs()` 传入 `-C <cwd>`、`--resume <session_id>`、`-p -`（通过 `stdinText` 传递完整 Prompt 避免参数长度限制与标志注入）、`--model`、`--effort` 与四档 `--permission-mode`（`ask_always` / `ask_risky` / `always_allow`）。
+     - 修复 `parseDoubaoEventLine()`：过滤 `[cli-chat]` 运行时日志避免混入对话正文，解析 `system/init`、`stream_event`（`text_delta`、`thinking_delta`、`tool_use`）、`assistant` 文本兜底去重以及对象格式 `result.content`；识别 `auth_unavailable` 登录失效并标记 `authRequired`。
+  2. **动态模型与推理强度发现（`doubao-cli-adapter.ts`, `registry.ts`, `discovery.ts`, `ContactsView.tsx`）**：
+     - 新增 `parseDoubaoModelListOutput()` 与 `listDoubaoCliModels()`，实时调用 `doubao model list --json` 获取当前登录账号全部 18 个模型与各自支持的 `efforts` / `default_effort`（带 5 分钟缓存及默认兜底列表，默认模型对齐为 `seed-lite-7b`）。
+     - 在 [adapters.test.ts](file:///Users/yuling/code/Agents/packages/adapters/src/adapters.test.ts) 新增豆包 CLI 模型列表、事件流及启动参数单元测试；全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过，且实测本机 `/Users/yuling/.npm-global/bin/doubao`（`doubao 2.40.2`）成功读取 18 个模型。
