@@ -1,8 +1,13 @@
 import { useState } from 'react';
-import { X } from 'lucide-react';
-import { PERMISSION_TIER_LABELS, type PermissionTier } from '@weagent/shared';
+import { UserPlus, X } from 'lucide-react';
+import {
+  PERMISSION_TIER_LABELS,
+  type AgentProfile,
+  type PermissionTier,
+} from '@weagent/shared';
 import { api } from '../../lib/api';
 import { useAppStore } from '../../stores/useAppStore';
+import { QuickCreateMemberForm } from '../contacts/QuickCreateMemberForm';
 
 export function CreateChatModal({
   mode,
@@ -20,7 +25,19 @@ export function CreateChatModal({
   );
   const [projectId, setProjectId] = useState<string>('');
   const [ceiling, setCeiling] = useState<PermissionTier>('full_auto');
+  const [creatingMember, setCreatingMember] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const handleCreatedNewMember = (agent: AgentProfile) => {
+    setSelectedIds((prev) =>
+      mode === 'direct'
+        ? [agent.id]
+        : prev.includes(agent.id)
+          ? prev
+          : [...prev, agent.id],
+    );
+    setCreatingMember(false);
+  };
 
   const toggleMember = (id: string) => {
     if (mode === 'direct') {
@@ -100,9 +117,28 @@ export function CreateChatModal({
           )}
 
           <div>
-            <label className="mb-1.5 block font-medium">
-              选择{mode === 'direct' ? '对话联系人' : '群成员（可同源多实例）'}
-            </label>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label className="font-medium">
+                选择{mode === 'direct' ? '对话联系人' : '群成员（可同源多实例）'}
+              </label>
+              <button
+                type="button"
+                onClick={() => setCreatingMember((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#07c160] hover:underline cursor-pointer"
+              >
+                <UserPlus className="h-3 w-3" />
+                <span>{creatingMember ? '收起新建' : '+ 创建新成员'}</span>
+              </button>
+            </div>
+            {creatingMember && (
+              <div className="mb-2">
+                <QuickCreateMemberForm
+                  submitLabel="创建并勾选"
+                  onCreated={handleCreatedNewMember}
+                  onCancel={() => setCreatingMember(false)}
+                />
+              </div>
+            )}
             <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border p-2" style={{ borderColor: 'var(--border-color)' }}>
               {agents.map((a) => {
                 const checked = selectedIds.includes(a.id);

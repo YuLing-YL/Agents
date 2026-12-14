@@ -81,11 +81,30 @@ export async function registerChatRoutes(
   app.delete<{ Params: { id: string; agentId: string } }>(
     '/api/chats/:id/members/:agentId',
     async (req, reply) => {
+      const chat = ctx.repos.chats.getSummaryById(req.params.id);
+      if (!chat) return reply.code(404).send({ error: '会话不存在' });
+      const member = chat.members.find(
+        (m) => m.agentProfileId === req.params.agentId,
+      );
+      if (!member) return reply.code(404).send({ error: '成员不存在' });
+      if (chat.members.length <= 1) {
+        return reply.code(400).send({ error: '群聊至少需保留 1 位成员' });
+      }
+
       const ok = ctx.repos.chats.removeMember(
         req.params.id,
         req.params.agentId,
       );
       if (!ok) return reply.code(404).send({ error: '成员不存在' });
+
+      if (member.profile) {
+        try {
+          const adapter = ctx.adapters.get(member.profile.providerType);
+          await adapter.disposeSession?.(req.params.id, req.params.agentId);
+        } catch {
+          // ignore best-effort session cleanup
+        }
+      }
       cleanupSessionRuntimeDir(req.params.id, req.params.agentId, ctx.dataDir);
       const updated = ctx.repos.chats.getSummaryById(req.params.id);
       if (updated) ctx.orchestrator.emit({ type: 'chat_updated', chat: updated });

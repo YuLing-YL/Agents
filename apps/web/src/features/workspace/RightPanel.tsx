@@ -12,18 +12,21 @@ import {
   Shield,
   Sliders,
   Trash2,
+  UserMinus,
   UserPlus,
   X,
 } from 'lucide-react';
 import {
   PERMISSION_TIER_LABELS,
   computeEffectivePermissionTier,
+  type AgentProfile,
   type Artifact,
   type FileTreeNode,
   type PermissionTier,
 } from '@weagent/shared';
 import { api } from '../../lib/api';
 import { useAppStore } from '../../stores/useAppStore';
+import { QuickCreateMemberForm } from '../contacts/QuickCreateMemberForm';
 
 function FileTreeItem({ node, depth = 0 }: { node: FileTreeNode; depth?: number }) {
   const [open, setOpen] = useState(depth < 1);
@@ -85,6 +88,7 @@ export function RightPanel() {
 
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [addMemberId, setAddMemberId] = useState('');
+  const [creatingMember, setCreatingMember] = useState(false);
 
   const chat = chats.find((c) => c.id === activeChatId) || null;
 
@@ -197,6 +201,31 @@ export function RightPanel() {
       await refreshChats();
       setAddMemberId('');
       pushToast('已拉入群成员', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '添加失败', 'error');
+    }
+  };
+
+  const handleRemoveMember = async (agentId: string, name: string) => {
+    if (chat.members.length <= 1) {
+      pushToast('群聊至少需保留 1 位成员', 'error');
+      return;
+    }
+    try {
+      await api.removeChatMember(chat.id, agentId);
+      await refreshChats();
+      pushToast(`已将「${name}」移出群聊`, 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '移出失败', 'error');
+    }
+  };
+
+  const handleCreatedAndAddMember = async (agent: AgentProfile) => {
+    try {
+      await api.addChatMember(chat.id, agent.id);
+      await refreshChats();
+      setCreatingMember(false);
+      pushToast(`已创建并拉入「${agent.name}」`, 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '添加失败', 'error');
     }
@@ -474,36 +503,57 @@ export function RightPanel() {
               </div>
             )}
 
-            {/* Add Member in Group */}
-            {chat.type === 'group' && availableToAdd.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="font-semibold">邀请成员加入群聊</div>
-                <div className="flex gap-1.5">
-                  <select
-                    value={addMemberId}
-                    onChange={(e) => setAddMemberId(e.target.value)}
-                    className="flex-1 rounded-lg border px-2 py-1.5 outline-none"
-                    style={{
-                      background: 'var(--bg-input)',
-                      borderColor: 'var(--border-color)',
-                    }}
-                  >
-                    <option value="">选择联系人...</option>
-                    {availableToAdd.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
+            {/* Add / Create Member in Group */}
+            {chat.type === 'group' && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">添加群成员</span>
                   <button
-                    onClick={() => void handleAddMember()}
-                    disabled={!addMemberId}
-                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-white cursor-pointer disabled:opacity-40"
-                    style={{ background: 'var(--accent-green)' }}
+                    type="button"
+                    onClick={() => setCreatingMember((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#07c160] hover:underline cursor-pointer"
                   >
-                    <UserPlus className="h-3.5 w-3.5" />
+                    <UserPlus className="h-3 w-3" />
+                    <span>{creatingMember ? '收起新建' : '+ 创建新成员'}</span>
                   </button>
                 </div>
+
+                {creatingMember && (
+                  <QuickCreateMemberForm
+                    submitLabel="创建并入群"
+                    onCreated={handleCreatedAndAddMember}
+                    onCancel={() => setCreatingMember(false)}
+                  />
+                )}
+
+                {availableToAdd.length > 0 && (
+                  <div className="flex gap-1.5">
+                    <select
+                      value={addMemberId}
+                      onChange={(e) => setAddMemberId(e.target.value)}
+                      className="flex-1 rounded-lg border px-2 py-1.5 outline-none"
+                      style={{
+                        background: 'var(--bg-input)',
+                        borderColor: 'var(--border-color)',
+                      }}
+                    >
+                      <option value="">选择已有联系人...</option>
+                      {availableToAdd.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => void handleAddMember()}
+                      disabled={!addMemberId}
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-white cursor-pointer disabled:opacity-40"
+                      style={{ background: 'var(--accent-green)' }}
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -560,18 +610,32 @@ export function RightPanel() {
                           {PERMISSION_TIER_LABELS[effTier]}
                         </div>
                       </div>
-                      {m.externalSessionId && (
-                        <span
-                          className="rounded px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            background: 'var(--bg-panel)',
-                            color: 'var(--text-muted)',
-                          }}
-                          title={`独立底层 Session ID: ${m.externalSessionId}`}
-                        >
-                          Session:{m.externalSessionId.slice(0, 6)}
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {m.externalSessionId && (
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10px]"
+                            style={{
+                              background: 'var(--bg-panel)',
+                              color: 'var(--text-muted)',
+                            }}
+                            title={`独立底层 Session ID: ${m.externalSessionId}`}
+                          >
+                            Session:{m.externalSessionId.slice(0, 6)}
+                          </span>
+                        )}
+                        {chat.type === 'group' && chat.members.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleRemoveMember(prof.id, prof.name)
+                            }
+                            className="rounded p-1 text-neutral-400 hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                            title={`将「${prof.name}」移出群聊`}
+                          >
+                            <UserMinus className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {plugins.length > 0 && (

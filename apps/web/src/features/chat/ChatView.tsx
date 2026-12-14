@@ -11,6 +11,7 @@ import { api } from '../../lib/api';
 import { useAppStore } from '../../stores/useAppStore';
 import { Composer } from './Composer';
 import { ForwardModal } from './ForwardModal';
+import { GroupMembersModal } from './GroupMembersModal';
 import { MessageBubble } from './MessageBubble';
 
 export function ChatView() {
@@ -46,6 +47,7 @@ export function ChatView() {
 
   const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
   const [bindingDirOpen, setBindingDirOpen] = useState(false);
+  const [membersModalOpen, setMembersModalOpen] = useState(false);
   const [dirInput, setDirInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -128,16 +130,19 @@ export function ChatView() {
             <div className="flex items-center gap-2">
               <h2 className="truncate text-[15px] font-semibold">{chat.title}</h2>
               {chat.type === 'group' && (
-                <span
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]"
+                <button
+                  type="button"
+                  onClick={() => setMembersModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] hover:opacity-80 cursor-pointer"
                   style={{
                     background: 'var(--bg-subtle)',
                     color: 'var(--text-secondary)',
                   }}
+                  title="点击管理群成员（添加 / 移除 / 创建新成员）"
                 >
-                  <Users className="h-3 w-3" />
-                  {chat.members.length}人
-                </span>
+                  <Users className="h-3 w-3 text-[#07c160]" />
+                  <span>{chat.members.length}人 · 管理成员</span>
+                </button>
               )}
             </div>
           </div>
@@ -283,6 +288,13 @@ export function ChatView() {
           message={forwardingMsg}
           sourceProjectId={chat.projectId}
           onClose={() => setForwardingMsg(null)}
+        />
+      )}
+
+      {membersModalOpen && chat.type === 'group' && (
+        <GroupMembersModal
+          chat={chat}
+          onClose={() => setMembersModalOpen(false)}
         />
       )}
     </div>

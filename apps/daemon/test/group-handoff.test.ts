@@ -333,4 +333,104 @@ describe('Group Chat Sequential Handoff & Context Passing E2E', () => {
     // Total turns = 3 (agy -> wb -> agy), then stopped by maxHops=3
     expect(agyCount + wbCount).toBe(3);
   }, 15000);
+
+  it('supports adding, creating, and removing group members after chat creation while guarding last member', async () => {
+    const dataDir = makeTempDir('weagent-grp-members-');
+    process.env.WEAGENT_DATA_DIR = dataDir;
+
+    const daemon = await createDaemonServer({
+      dataDir,
+      skipSeed: true,
+    });
+    daemons.push(daemon);
+    const addr = await daemon.start(0, '127.0.0.1');
+
+    const a1 = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Member-1',
+          providerType: 'antigravity',
+          modelId: 'gemini-4-neon',
+          permissionTier: 'ask_high_risk',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const a2 = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Member-2',
+          providerType: 'doubao_cli',
+          modelId: 'seed-lite-7b',
+          permissionTier: 'ask_high_risk',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const chat = (
+      await fetch(`${addr}/api/chats`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'group',
+          title: '动态成员管理群',
+          memberAgentIds: [a1.id, a2.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+    expect(chat.members).toHaveLength(2);
+
+    // Create a brand new 3rd agent inline & add to existing group chat
+    const a3 = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Member-3-New',
+          providerType: 'workbuddy',
+          modelId: 'auto',
+          permissionTier: 'full_auto',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const addRes = await fetch(`${addr}/api/chats/${chat.id}/members`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ agentProfileId: a3.id }),
+    });
+    expect(addRes.status).toBe(200);
+    const afterAdd = (await addRes.json()) as {
+      chat: { members: Array<{ agentProfileId: string }> };
+    };
+    expect(afterAdd.chat.members.map((m) => m.agentProfileId)).toEqual([
+      a1.id,
+      a2.id,
+      a3.id,
+    ]);
+
+    // Remove Member-2 and Member-3
+    const rm2 = await fetch(`${addr}/api/chats/${chat.id}/members/${a2.id}`, {
+      method: 'DELETE',
+    });
+    expect(rm2.status).toBe(200);
+    const rm3 = await fetch(`${addr}/api/chats/${chat.id}/members/${a3.id}`, {
+      method: 'DELETE',
+    });
+    expect(rm3.status).toBe(200);
+    const afterRm = (await rm3.json()) as {
+      chat: { members: Array<{ agentProfileId: string }> };
+    };
+    expect(afterRm.chat.members.map((m) => m.agentProfileId)).toEqual([a1.id]);
+
+    // Deleting the last remaining member must fail with 400
+    const rmLast = await fetch(`${addr}/api/chats/${chat.id}/members/${a1.id}`, {
+      method: 'DELETE',
+    });
+    expect(rmLast.status).toBe(400);
+  });
 });
