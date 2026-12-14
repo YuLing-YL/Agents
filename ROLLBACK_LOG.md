@@ -52,6 +52,7 @@
 | `rb-010` | `9c08d68` (`9c08d6894b67201fb093ce26cc40930f2bb8f2f5`) | 2026-12-13 05:46:53 -0800 | Agent 按需自主挂载 Skill/MCP 插件（与手动预设并行）+ 通讯录 System Prompt 默认关闭与职业卡片预设 | 已推送至 `origin` |
 | `rb-011` | `603e47f` (`603e47f84c1e6faaadffdaa161061670712b2a97`) | 2026-12-13 05:56:07 -0800 | 稳定性加固 + 体验打磨 + 路线图更新：审批超时自动释放写锁、MCP 45 秒提醒与本会话放行、MCP 连接池与目录去重、进程树清理测试及 Phase 3 规划更新 | 已推送至 `origin` |
 | `rb-012` | `1cdf5ad` (`1cdf5ade28c137584df770684832e3e9621fe8f8`) | 2026-12-13 17:16:12 -0800 | 完整适配本机官方豆包 CLI (`@bytedance/doubao-cli` v2.40)：动态拉取 18 个模型与推理强度、修复 `stream_event` / `[cli-chat]` 日志解析、支持 `-p -` 管道传参与四档权限映射 | 已推送至 `origin` |
+| `rb-013` | `dac8a57` (`dac8a576176f169fdd787bb984be26e8ce96afd0`) | 2026-12-13 17:22:02 -0800 | 群聊成员动态增删（顶栏弹窗 + 右侧栏）与行内快捷创建新成员（创建群聊 / 群成员管理通用），并在 `PROJECT_PLAN.md` 写入 Phase 2 实测验收清单 | 已推送至 `origin` |
 
 ---
 
@@ -297,3 +298,21 @@
   2. **动态模型与推理强度发现（`doubao-cli-adapter.ts`, `registry.ts`, `discovery.ts`, `ContactsView.tsx`）**：
      - 新增 `parseDoubaoModelListOutput()` 与 `listDoubaoCliModels()`，实时调用 `doubao model list --json` 获取当前登录账号全部 18 个模型与各自支持的 `efforts` / `default_effort`（带 5 分钟缓存及默认兜底列表，默认模型对齐为 `seed-lite-7b`）。
      - 在 [adapters.test.ts](file:///Users/yuling/code/Agents/packages/adapters/src/adapters.test.ts) 新增豆包 CLI 模型列表、事件流及启动参数单元测试；全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过，且实测本机 `/Users/yuling/.npm-global/bin/doubao`（`doubao 2.40.2`）成功读取 18 个模型。
+
+---
+
+### `rb-013` — `dac8a57` (2026-12-13 17:22:02 -0800)
+
+- **完整 Commit Hash**: `dac8a576176f169fdd787bb984be26e8ce96afd0`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-013` 或 `git checkout dac8a57`
+  - 回退：`git reset --hard rb-013` 或 `git reset --hard dac8a57`
+- **提交范围**: 8 个文件修改/新增（`PROJECT_PLAN.md`, `apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **群聊创建后增删成员与最后成员保护（`apps/daemon/src/routes/chats.routes.ts`, `GroupMembersModal.tsx`, `ChatView.tsx`, `RightPanel.tsx`）**：
+     - 加固 `DELETE /api/chats/:id/members/:agentId`：校验群聊至少保留 1 位成员（否则返回 `400`），移出时同步回收对应 `adapter.disposeSession()` 与运行时隔离目录并广播 `chat_updated`。
+     - 新增 [GroupMembersModal.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/GroupMembersModal.tsx)，点击 [ChatView.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/ChatView.tsx) 顶栏「`N人 · 管理成员`」即可随时查看成员、添加已有联系人、移出成员或创建新成员入群；[RightPanel.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/workspace/RightPanel.tsx) 同步支持一键移出成员与「+ 创建新成员」。
+  2. **添加界面行内创建新成员（[QuickCreateMemberForm.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/contacts/QuickCreateMemberForm.tsx), [CreateChatModal.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/sidebar/CreateChatModal.tsx)）**：
+     - 抽取可复用行内建成员组件 `QuickCreateMemberForm`，自动列出本机已装免密引擎并支持手动选引擎、自定义名称、动态模型/推理强度、权限档位及可选职业人设（默认不加）；在新建对话、群聊弹窗与右侧栏中均可原地新建并立即拉入。
+  3. **Phase 2 验收清单入档（[PROJECT_PLAN.md](file:///Users/yuling/code/Agents/PROJECT_PLAN.md)）**：
+     - 在 Phase 2 章节补齐「Phase 2 手动实测验收清单（6 项核对表）」；在 [group-handoff.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/group-handoff.test.ts) 新增群成员动态增删与最后 1 人保护 E2E 测试，全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过。
