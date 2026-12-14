@@ -316,3 +316,18 @@
      - 抽取可复用行内建成员组件 `QuickCreateMemberForm`，自动列出本机已装免密引擎并支持手动选引擎、自定义名称、动态模型/推理强度、权限档位及可选职业人设（默认不加）；在新建对话、群聊弹窗与右侧栏中均可原地新建并立即拉入。
   3. **Phase 2 验收清单入档（[PROJECT_PLAN.md](file:///Users/yuling/code/Agents/PROJECT_PLAN.md)）**：
      - 在 Phase 2 章节补齐「Phase 2 手动实测验收清单（6 项核对表）」；在 [group-handoff.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/group-handoff.test.ts) 新增群成员动态增删与最后 1 人保护 E2E 测试，全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过。
+
+---
+
+### `rb-014` — `539d7a0` (2026-12-13 17:28:44 -0800)
+
+- **完整 Commit Hash**: `539d7a0bf9e96d58bd88463bd2067189750930bd`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-014` 或 `git checkout 539d7a0`
+  - 回退：`git reset --hard rb-014` 或 `git reset --hard 539d7a0`
+- **提交范围**: 2 个文件修改（`apps/daemon/package.json`, `package.json`）
+- **变更内容摘要**:
+  1. **加固 `pnpm dev` 热重载监听（[apps/daemon/package.json](file:///Users/yuling/code/Agents/apps/daemon/package.json)）**：
+     - 将 Daemon `dev` 脚本调整为 `tsx watch --clear-screen=false --include '../../packages/*/dist/**/*.js' src/index.ts`，当底层 workspace 包重新构建产出 `dist/*.js` 时自动触发 Daemon 重载，避免因中间态崩溃导致 `tsx watch` 卡死在原地并保留完整并发日志。
+  2. **简化 `dev:desktop` 构建链路（[package.json](file:///Users/yuling/code/Agents/package.json)）**：
+     - 将 `dev:desktop` 统一替换为 `pnpm build && pnpm --filter @weagent/desktop dev`，补齐此前遗漏的 `@weagent/mcp-hub` 等全量 workspace 依赖构建，通过 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务验证。
