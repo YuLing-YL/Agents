@@ -8,4 +8,8 @@ contextBridge.exposeInMainWorld('weagentDesktop', {
     ipcRenderer.invoke('weagent:openInFinder', targetPath) as Promise<void>,
   setBadgeCount: (count: number) =>
     ipcRenderer.invoke('weagent:setBadgeCount', count) as Promise<void>,
+  restartDaemon: () =>
+    ipcRenderer.invoke('weagent:restartDaemon') as Promise<boolean>,
+  openDaemonLog: () =>
+    ipcRenderer.invoke('weagent:openDaemonLog') as Promise<void>,
 });

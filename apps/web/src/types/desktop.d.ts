@@ -3,6 +3,8 @@ export interface WeAgentDesktopBridge {
   pickDirectory: () => Promise<string | null>;
   openInFinder: (targetPath: string) => Promise<void>;
   setBadgeCount: (count: number) => Promise<void>;
+  restartDaemon?: () => Promise<boolean>;
+  openDaemonLog?: () => Promise<void>;
 }
 
 declare global {

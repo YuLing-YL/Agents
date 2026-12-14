@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { ChatView } from './features/chat/ChatView';
 import { ContactsView } from './features/contacts/ContactsView';
 import { LocalAiDiscoveryModal } from './features/contacts/LocalAiDiscoveryModal';
@@ -20,6 +20,20 @@ export function App() {
     handleWsEvent,
     setDaemonConnected,
   } = useAppStore();
+  const [restarting, setRestarting] = useState(false);
+
+  const isElectron = Boolean(window.weagentDesktop?.isElectron);
+
+  const handleRestartDaemon = async () => {
+    if (!window.weagentDesktop?.restartDaemon || restarting) return;
+    setRestarting(true);
+    try {
+      await window.weagentDesktop.restartDaemon();
+      await bootstrap();
+    } finally {
+      setRestarting(false);
+    }
+  };
 
   useEffect(() => {
     const disconnect = connectDaemonWs(
@@ -34,16 +48,34 @@ export function App() {
       {!daemonConnected && (
         <div className="flex shrink-0 items-center justify-between border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-600">
           <span>
-            本地 Daemon 服务（127.0.0.1:4789）未连接，正在自动重连... 若持续失败请在终端重启{' '}
-            <code>pnpm dev</code>
+            {isElectron ? (
+              '本地 Daemon 服务（127.0.0.1:4789）未连接，正在自动拉起并重连...'
+            ) : (
+              <>
+                本地 Daemon 服务（127.0.0.1:4789）未连接，正在自动重连... 若持续失败请在终端重启{' '}
+                <code>pnpm dev</code>
+              </>
+            )}
           </span>
-          <button
-            type="button"
-            onClick={() => void bootstrap()}
-            className="rounded border border-red-500/40 px-2.5 py-0.5 text-[11px] font-medium hover:bg-red-500/10 cursor-pointer"
-          >
-            重试连接
-          </button>
+          <div className="flex items-center gap-2">
+            {isElectron && window.weagentDesktop?.restartDaemon && (
+              <button
+                type="button"
+                disabled={restarting}
+                onClick={() => void handleRestartDaemon()}
+                className="rounded border border-red-500/40 bg-red-500/10 px-2.5 py-0.5 text-[11px] font-medium hover:bg-red-500/20 disabled:opacity-50 cursor-pointer"
+              >
+                {restarting ? '正在重启...' : '重启 Daemon'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void bootstrap()}
+              className="rounded border border-red-500/40 px-2.5 py-0.5 text-[11px] font-medium hover:bg-red-500/10 cursor-pointer"
+            >
+              重试连接
+            </button>
+          </div>
         </div>
       )}
 

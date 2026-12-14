@@ -4,9 +4,15 @@ import { Menu, Tray, nativeImage, type BrowserWindow } from 'electron';
 const TRAY_ICON_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWUlEQVR42mNgGAXDFfz///8/A8MDhv8MDAwM////Z4AykABMDQwMDAz///8H2sCAzQCsLsDmAmwuQHYBLhcQcgGyC0i6gJgLSLeAmAuIuYCUC0aBgQAAABqVHQhQ3V8kAAAAAElFTkSuQmCC';
 
+export interface AppTrayActions {
+  onQuit: () => void;
+  onRestartDaemon: () => void;
+  onOpenDaemonLog: () => void;
+}
+
 export function createAppTray(
   getWindow: () => BrowserWindow | null,
-  onQuit: () => void,
+  actions: AppTrayActions,
 ): Tray {
   const icon = nativeImage.createFromDataURL(
     `data:image/png;base64,${TRAY_ICON_BASE64}`,
@@ -28,8 +34,17 @@ export function createAppTray(
     },
     { type: 'separator' },
     {
+      label: '重启本地 Daemon 服务',
+      click: () => actions.onRestartDaemon(),
+    },
+    {
+      label: '查看 Daemon 运行日志',
+      click: () => actions.onOpenDaemonLog(),
+    },
+    { type: 'separator' },
+    {
       label: '退出 WeAgent',
-      click: () => onQuit(),
+      click: () => actions.onQuit(),
     },
   ]);
 

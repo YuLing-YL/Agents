@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, shell, type Tray } from 'electron';
@@ -12,6 +13,44 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let managedDaemonProc: ChildProcess | null = null;
 let isQuitting = false;
+let daemonStartedAt = 0;
+let consecutiveFailures = 0;
+let restartTimer: NodeJS.Timeout | null = null;
+let restartingDaemon = false;
+let ensurePromise: Promise<boolean> | null = null;
+
+function getDaemonLogPath(): string {
+  const dataDir =
+    process.env.WEAGENT_DATA_DIR || path.join(os.homedir(), '.weagent');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  }
+  return path.join(dataDir, 'daemon.log');
+}
+
+function appendDesktopLog(line: string): void {
+  try {
+    fs.appendFileSync(
+      getDaemonLogPath(),
+      `[${new Date().toISOString()}] [desktop] ${line}\n`,
+      'utf8',
+    );
+  } catch {
+    // ignore log failures
+  }
+}
+
+function resolveNodeBinary(): string {
+  const candidates = [
+    process.env.WEAGENT_NODE_PATH,
+    '/opt/homebrew/bin/node',
+    '/usr/local/bin/node',
+  ].filter((c): c is string => Boolean(c));
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  return 'node';
+}
 
 async function isDaemonHealthy(): Promise<boolean> {
   try {
@@ -22,34 +61,133 @@ async function isDaemonHealthy(): Promise<boolean> {
   }
 }
 
-async function ensureDaemonRunning(): Promise<void> {
-  if (await isDaemonHealthy()) return;
+async function ensureDaemonRunning(): Promise<boolean> {
+  if (ensurePromise) return ensurePromise;
 
-  const daemonEntry = path.resolve(
-    __dirname,
-    '../../daemon/dist/index.js',
-  );
-  if (!fs.existsSync(daemonEntry)) {
-    console.warn('[desktop] daemon entry not found at:', daemonEntry);
-    return;
-  }
+  ensurePromise = (async () => {
+    if (await isDaemonHealthy()) return true;
 
-  const nodeBin =
-    process.env.WEAGENT_NODE_PATH ||
-    (fs.existsSync('/usr/local/bin/node') ? '/usr/local/bin/node' : 'node');
+    const daemonEntry = path.resolve(
+      __dirname,
+      '../../daemon/dist/index.js',
+    );
+    if (!fs.existsSync(daemonEntry)) {
+      const msg = `daemon entry not found at: ${daemonEntry}`;
+      console.warn('[desktop]', msg);
+      appendDesktopLog(msg);
+      return false;
+    }
 
-  managedDaemonProc = spawn(nodeBin, [daemonEntry], {
-    env: {
-      ...process.env,
-      WEAGENT_PORT: String(DAEMON_PORT),
-    },
-    stdio: 'ignore',
+    const nodeBin = resolveNodeBinary();
+    const logPath = getDaemonLogPath();
+    const logFd = fs.openSync(logPath, 'a');
+    let proc: ChildProcess;
+
+    try {
+      proc = spawn(nodeBin, [daemonEntry], {
+        env: {
+          ...process.env,
+          WEAGENT_PORT: String(DAEMON_PORT),
+        },
+        stdio: ['ignore', logFd, logFd],
+      });
+    } finally {
+      try {
+        fs.closeSync(logFd);
+      } catch {
+        // ignore close failure
+      }
+    }
+
+    managedDaemonProc = proc;
+    daemonStartedAt = Date.now();
+    appendDesktopLog(`spawned daemon pid=${proc.pid ?? 'unknown'} via ${nodeBin}`);
+
+    proc.on('exit', (code, signal) => {
+      if (managedDaemonProc === proc) {
+        managedDaemonProc = null;
+      }
+      if (isQuitting || restartingDaemon) return;
+
+      const uptime = Date.now() - daemonStartedAt;
+      if (uptime > 30_000) {
+        consecutiveFailures = 0;
+      } else {
+        consecutiveFailures += 1;
+      }
+
+      const exitMsg = `daemon exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'}, uptimeMs=${uptime}, failures=${consecutiveFailures})`;
+      console.warn('[desktop]', exitMsg);
+      appendDesktopLog(exitMsg);
+
+      if (consecutiveFailures <= 10) {
+        const delayMs = Math.min(
+          1000 * 2 ** Math.max(0, consecutiveFailures - 1),
+          15_000,
+        );
+        if (restartTimer) clearTimeout(restartTimer);
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          if (!isQuitting && !restartingDaemon) {
+            void ensureDaemonRunning();
+          }
+        }, delayMs);
+      }
+    });
+
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      if (await isDaemonHealthy()) {
+        consecutiveFailures = 0;
+        return true;
+      }
+      if (proc.exitCode !== null) {
+        return false;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return false;
+  })().finally(() => {
+    ensurePromise = null;
   });
 
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    if (await isDaemonHealthy()) return;
-    await new Promise((r) => setTimeout(r, 250));
+  return ensurePromise;
+}
+
+async function restartDaemon(): Promise<boolean> {
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+  }
+  restartingDaemon = true;
+  consecutiveFailures = 0;
+  try {
+    const proc = managedDaemonProc;
+    managedDaemonProc = null;
+    if (proc && proc.exitCode === null && !proc.killed) {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(killTimer);
+          resolve();
+        };
+        proc.once('exit', finish);
+        proc.kill('SIGTERM');
+        const killTimer = setTimeout(() => {
+          try {
+            if (proc.exitCode === null) proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          finish();
+        }, 2000);
+      });
+    }
+    return await ensureDaemonRunning();
+  } finally {
+    restartingDaemon = false;
   }
 }
 
@@ -112,19 +250,38 @@ function registerIpcHandlers(): void {
       app.setBadgeCount(Math.max(0, Number(count) || 0));
     }
   });
+
+  ipcMain.handle('weagent:restartDaemon', async () => restartDaemon());
+
+  ipcMain.handle('weagent:openDaemonLog', async () => {
+    const logPath = getDaemonLogPath();
+    if (!fs.existsSync(logPath)) {
+      fs.writeFileSync(logPath, '');
+    }
+    await shell.openPath(logPath);
+  });
 }
 
 app.whenReady().then(async () => {
   registerIpcHandlers();
   await ensureDaemonRunning();
   createMainWindow();
-  tray = createAppTray(
-    () => mainWindow,
-    () => {
+  tray = createAppTray(() => mainWindow, {
+    onQuit: () => {
       isQuitting = true;
       app.quit();
     },
-  );
+    onRestartDaemon: () => {
+      void restartDaemon();
+    },
+    onOpenDaemonLog: () => {
+      const logPath = getDaemonLogPath();
+      if (!fs.existsSync(logPath)) {
+        fs.writeFileSync(logPath, '');
+      }
+      void shell.openPath(logPath);
+    },
+  });
 
   app.on('activate', () => {
     if (mainWindow) {
@@ -137,6 +294,10 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+  }
   if (managedDaemonProc && !managedDaemonProc.killed) {
     managedDaemonProc.kill('SIGTERM');
   }
