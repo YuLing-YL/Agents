@@ -20,7 +20,12 @@ import {
   resolveDshDefaultProvider,
 } from './deepseek-harness/dsh-adapter.js';
 import { scanLocalAiSoftware } from './discovery.js';
-import { parseDoubaoEventLine } from './doubao/doubao-cli-adapter.js';
+import {
+  buildDoubaoExecArgs,
+  parseDoubaoEventLine,
+  parseDoubaoModelListOutput,
+  resolveDoubaoCliPath,
+} from './doubao/doubao-cli-adapter.js';
 import {
   buildWorkBuddyEnv,
   parseWorkBuddyEventLine,
@@ -385,5 +390,139 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
       stillAlive = false;
     }
     expect(stillAlive).toBe(false);
+  });
+
+  it('parses doubao v2.40 model list, stream-json events, [cli-chat] logs, and builds stdin args', () => {
+    const modelRaw = [
+      '[cli-chat] {"level":"info","eventName":"cli_task_started"}',
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: {
+          type: 'model_list',
+          models: [
+            {
+              id: '9',
+              name: 'Auto',
+              is_default: false,
+              efforts: ['low', 'medium', 'high'],
+              default_effort: 'medium',
+            },
+            {
+              id: 'seed-lite-7b',
+              name: '豆包 2.1 Lite',
+              is_default: true,
+              efforts: ['low', 'medium', 'high'],
+              default_effort: 'medium',
+            },
+            {
+              id: 'person-deepseek-v4-1-flash-261017',
+              name: 'DeepSeek V4.1 Flash',
+              is_default: false,
+              efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+              default_effort: 'high',
+            },
+          ],
+        },
+      }),
+    ].join('\n');
+
+    const models = parseDoubaoModelListOutput(modelRaw);
+    expect(models.map((m) => m.id)).toEqual([
+      'seed-lite-7b',
+      '9',
+      'person-deepseek-v4-1-flash-261017',
+    ]);
+    expect(models[2]).toMatchObject({
+      supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultEffort: 'high',
+    });
+
+    expect(
+      parseDoubaoEventLine('[cli-chat] {"level":"info","eventName":"SSE_ACK"}'),
+    ).toEqual({ ignore: true });
+
+    expect(
+      parseDoubaoEventLine('{"type":"system","subtype":"init","session_id":"38460046183102466"}'),
+    ).toMatchObject({ sessionId: '38460046183102466' });
+
+    expect(
+      parseDoubaoEventLine(
+        '{"type":"stream_event","session_id":"3846","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}}',
+      ),
+    ).toMatchObject({ sessionId: '3846', textDelta: 'OK' });
+
+    expect(
+      parseDoubaoEventLine(
+        '{"type":"stream_event","session_id":"3846","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}}',
+      ),
+    ).toMatchObject({ sessionId: '3846', thinkingDelta: 'plan' });
+
+    expect(
+      parseDoubaoEventLine(
+        '{"type":"assistant","session_id":"3846","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]}}',
+      ),
+    ).toMatchObject({ sessionId: '3846', assistantText: 'OK' });
+
+    expect(
+      parseDoubaoEventLine(
+        '{"type":"result","subtype":"success","is_error":false,"session_id":"3846","result":{"type":"text","content":"OK"}}',
+      ),
+    ).toMatchObject({ sessionId: '3846', resultText: 'OK' });
+
+    const tmpDbHome = makeTempDir('weagent-doubao-bin-');
+    const fakeBin = path.join(tmpDbHome, '.npm-global/bin/doubao');
+    fs.mkdirSync(path.dirname(fakeBin), { recursive: true });
+    fs.writeFileSync(fakeBin, '#!/bin/sh\necho "doubao 2.40.2"\n', {
+      mode: 0o755,
+    });
+    expect(resolveDoubaoCliPath(undefined, tmpDbHome)).toBe(fakeBin);
+
+    const execArgs = buildDoubaoExecArgs({
+      runId: 'run_db_1',
+      chatId: 'chat_1',
+      messageId: 'msg_1',
+      agentProfile: {
+        id: 'agent_db',
+        name: 'Doubao CLI',
+        avatar: '豆',
+        kind: 'agent',
+        providerType: 'doubao_cli',
+        modelId: 'person-deepseek-v4-1-flash-261017',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk',
+        handoffRequiresApproval: false,
+        config: { reasoningEffort: 'xhigh' },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk',
+      cwd: os.tmpdir(),
+      externalSessionId: '38460046183102466',
+      prompt: 'hi',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async () => 'approved',
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+    expect(execArgs).toEqual([
+      '-C',
+      os.tmpdir(),
+      '--resume',
+      '38460046183102466',
+      '-p',
+      '-',
+      '--output-format',
+      'stream-json',
+      '--model',
+      'person-deepseek-v4-1-flash-261017',
+      '--effort',
+      'xhigh',
+      '--permission-mode',
+      'ask_risky',
+    ]);
   });
 });

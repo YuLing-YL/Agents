@@ -7,7 +7,10 @@ import type { DiscoveredSoftware, ProviderModelOption } from '@weagent/shared';
 import { GROUPED_DEFAULT_AGY_MODELS } from './antigravity/acp-adapter.js';
 import { listCodexCachedModels } from './codex/codex-adapter.js';
 import { listDeepSeekHarnessModels } from './deepseek-harness/dsh-adapter.js';
-import { DEFAULT_DOUBAO_CLI_MODELS } from './doubao/doubao-cli-adapter.js';
+import {
+  DEFAULT_DOUBAO_CLI_MODELS,
+  listDoubaoCliModels,
+} from './doubao/doubao-cli-adapter.js';
 import {
   DEFAULT_WORKBUDDY_MODELS,
   listWorkBuddyModels,
@@ -235,6 +238,7 @@ export async function scanLocalAiSoftware(
     wbModels,
     dshVer,
     doubaoVer,
+    doubaoModels,
     codexVer,
     claudeVer,
     geminiVer,
@@ -247,6 +251,9 @@ export async function scanLocalAiSoftware(
       : Promise.resolve(DEFAULT_WORKBUDDY_MODELS),
     dshBin ? readVersion(dshBin) : Promise.resolve(undefined),
     doubaoBin ? readVersion(doubaoBin) : Promise.resolve(undefined),
+    doubaoBin && !skipNet && !options.isolatedScan
+      ? listDoubaoCliModels(doubaoBin)
+      : Promise.resolve(DEFAULT_DOUBAO_CLI_MODELS),
     codexBin ? readVersion(codexBin) : Promise.resolve(undefined),
     claudeBin ? readVersion(claudeBin) : Promise.resolve(undefined),
     geminiBin ? readVersion(geminiBin) : Promise.resolve(undefined),
@@ -459,13 +466,17 @@ export async function scanLocalAiSoftware(
     binaryPath: doubaoBin || undefined,
     version: doubaoVer,
     defaultKind: 'agent',
-    defaultModelId: DEFAULT_DOUBAO_CLI_MODELS[0].id,
-    availableModels: DEFAULT_DOUBAO_CLI_MODELS,
+    defaultModelId: doubaoModels[0]?.id || DEFAULT_DOUBAO_CLI_MODELS[0]!.id,
+    defaultReasoningEffort:
+      doubaoModels[0]?.defaultEffort ||
+      DEFAULT_DOUBAO_CLI_MODELS[0]?.defaultEffort ||
+      'medium',
+    availableModels: doubaoModels,
     defaultPermissionTier: 'ask_high_risk',
     defaultSystemPrompt:
       '你是基于豆包官方 CLI 的编程与效率助手，擅长代码生成、脚本处理与方案分析。',
     statusMessage: doubaoBin
-      ? `已检测到豆包官方 CLI${doubaoVer ? ` (${doubaoVer})` : ''}，支持免 API Key 全自动流式交互`
+      ? `已检测到豆包官方 CLI${doubaoVer ? ` (${doubaoVer})` : ''}，支持 ${doubaoModels.length} 个模型，免 API Key 全自动流式交互`
       : '未安装豆包官方 CLI（@bytedance/doubao-cli），安装并执行 doubao login 即可全自动流式直连',
     installHint:
       'npm install -g @bytedance/doubao-cli --foreground-scripts && doubao login',

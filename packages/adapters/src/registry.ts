@@ -19,8 +19,8 @@ import {
 import { listLmStudioLocalModels } from './discovery.js';
 import { DesktopBridgeAdapter } from './desktop-bridge/desktop-bridge-adapter.js';
 import {
-  DEFAULT_DOUBAO_CLI_MODELS,
   DoubaoCliAdapter,
+  listDoubaoCliModels,
 } from './doubao/doubao-cli-adapter.js';
 import { GeminiAdapter } from './gemini/gemini-adapter.js';
 import { OpenAICompatAdapter } from './openai-compat/openai-adapter.js';
@@ -82,7 +82,7 @@ export class AdapterRegistry {
       case 'deepseek_harness':
         return listDeepSeekHarnessModels();
       case 'doubao_cli':
-        return DEFAULT_DOUBAO_CLI_MODELS;
+        return listDoubaoCliModels();
       case 'codex':
         return listCodexCachedModels();
       case 'claude':

@@ -45,7 +45,7 @@ const DEFAULT_MODELS_BY_PROVIDER: Record<ProviderType, string> = {
   antigravity: 'gemini-4-neon',
   workbuddy: 'auto',
   deepseek_harness: 'deepseek-flash',
-  doubao_cli: 'doubao-seed-code',
+  doubao_cli: 'seed-lite-7b',
   codex: 'gpt-5-codex',
   claude: 'claude-sonnet-4-5',
   gemini: 'gemini-2.5-flash',
