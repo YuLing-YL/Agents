@@ -433,4 +433,67 @@ describe('Group Chat Sequential Handoff & Context Passing E2E', () => {
     });
     expect(rmLast.status).toBe(400);
   });
+
+  it('clears member externalSessionId when chat switches bound projectId', async () => {
+    const dataDir = makeTempDir('weagent-grp-proj-switch-');
+    const projDir = makeTempDir('weagent-proj-root-');
+    process.env.WEAGENT_DATA_DIR = dataDir;
+
+    const daemon = await createDaemonServer({
+      dataDir,
+      skipSeed: true,
+    });
+    daemons.push(daemon);
+    const addr = await daemon.start(0, '127.0.0.1');
+
+    const proj = (
+      await fetch(`${addr}/api/projects`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'P1', rootPath: projDir }),
+      }).then((r) => r.json())
+    ).project;
+
+    const agent = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'WB',
+          providerType: 'workbuddy',
+          modelId: 'auto',
+          permissionTier: 'ask_high_risk',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const chat = (
+      await fetch(`${addr}/api/chats`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'group',
+          title: '项目切换测试群',
+          memberAgentIds: [agent.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+
+    daemon.ctx.repos.chats.setMemberSessionId(chat.id, agent.id, 'old-wb-sess-1');
+    expect(
+      daemon.ctx.repos.chats.getMember(chat.id, agent.id)?.externalSessionId,
+    ).toBe('old-wb-sess-1');
+
+    const patchRes = await fetch(`${addr}/api/chats/${chat.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId: proj.id }),
+    });
+    expect(patchRes.status).toBe(200);
+    const updated = (await patchRes.json()) as {
+      chat: { projectId: string | null; members: Array<{ externalSessionId: string | null }> };
+    };
+    expect(updated.chat.projectId).toBe(proj.id);
+    expect(updated.chat.members[0].externalSessionId).toBeNull();
+  });
 });

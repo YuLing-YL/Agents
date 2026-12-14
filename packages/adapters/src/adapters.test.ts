@@ -28,9 +28,11 @@ import {
 } from './doubao/doubao-cli-adapter.js';
 import {
   buildWorkBuddyEnv,
+  isWorkBuddyStaleSessionError,
   parseWorkBuddyEventLine,
   parseWorkBuddyHelpModels,
   resolveWorkBuddyCliPath,
+  WorkBuddyCliAdapter,
 } from './workbuddy/workbuddy-adapter.js';
 
 const tempDirs: string[] = [];
@@ -524,5 +526,92 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
       '--permission-mode',
       'ask_risky',
     ]);
+  });
+
+  it('parses WorkBuddy/Claude CLI error events and retries once without --resume on stale session', async () => {
+    const wbErr = parseWorkBuddyEventLine(
+      '{"type":"error","error":"No conversation found with session ID: 01a26f78-ce9a-7fdb-be24-0c320526f974"}',
+    );
+    expect(wbErr).toMatchObject({
+      isError: true,
+      errors: ['No conversation found with session ID: 01a26f78-ce9a-7fdb-be24-0c320526f974'],
+    });
+    expect(isWorkBuddyStaleSessionError(wbErr!.errors![0])).toBe(true);
+
+    const wbResultErr = parseWorkBuddyEventLine(
+      '{"type":"result","subtype":"error","is_error":true,"result":"rate limited"}',
+    );
+    expect(wbResultErr).toMatchObject({
+      isError: true,
+      errors: ['rate limited'],
+    });
+
+    const claudeErr = parseClaudeEventLine(
+      '{"type":"error","error":"No conversation found with session ID: cc_old"}',
+    );
+    expect(claudeErr).toMatchObject({
+      isError: true,
+      errors: ['No conversation found with session ID: cc_old'],
+    });
+
+    // Fake WorkBuddy CLI (.mjs): fails with stale-session error when --resume is passed, succeeds cleanly when retried without --resume
+    const tmpCliDir = makeTempDir('weagent-wb-retry-');
+    const fakeCliPath = path.join(tmpCliDir, 'fake-wb.mjs');
+    fs.writeFileSync(
+      fakeCliPath,
+      [
+        'const args = process.argv.slice(2);',
+        'const hasResume = args.includes("--resume");',
+        'if (hasResume) {',
+        '  console.log(JSON.stringify({ type: "error", error: "No conversation found with session ID: stale-sess-1" }));',
+        '  process.exit(0);',
+        '}',
+        'console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "fresh-sess-2" }));',
+        'console.log(JSON.stringify({ type: "assistant", session_id: "fresh-sess-2", message: { content: [{ type: "text", text: "recovered ok" }] } }));',
+        'console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: "fresh-sess-2", result: "recovered ok" }));',
+      ].join('\n'),
+    );
+
+    const emitted: Array<{ type: string; externalSessionId?: string; delta?: string }> = [];
+    const adapter = new WorkBuddyCliAdapter();
+    const res = await adapter.runTurn({
+      runId: 'run_wb_retry_1',
+      chatId: 'chat_1',
+      messageId: 'msg_1',
+      agentProfile: {
+        id: 'agent_wb',
+        name: 'WorkBuddy CLI',
+        avatar: 'WB',
+        kind: 'agent',
+        providerType: 'workbuddy',
+        modelId: 'auto',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk',
+        handoffRequiresApproval: false,
+        config: { cliPath: fakeCliPath, reasoningEffort: 'default' },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk',
+      cwd: tmpCliDir,
+      externalSessionId: 'stale-sess-1',
+      prompt: 'hi',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+      signal: new AbortController().signal,
+      emit: (ev) => {
+        emitted.push(ev as { type: string; externalSessionId?: string; delta?: string });
+      },
+      requestApproval: async () => 'approved',
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+
+    expect(res.finalText).toBe('recovered ok');
+    expect(res.externalSessionId).toBe('fresh-sess-2');
+    expect(
+      emitted.some(
+        (e) => e.type === 'session_bound' && e.externalSessionId === 'fresh-sess-2',
+      ),
+    ).toBe(true);
   });
 });

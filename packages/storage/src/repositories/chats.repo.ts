@@ -229,6 +229,9 @@ export class ChatsRepository {
       .get();
     if (!existing) return null;
 
+    const projectChanged =
+      input.projectId !== undefined && input.projectId !== existing.projectId;
+
     this.handle.db
       .update(chats)
       .set({
@@ -249,6 +252,10 @@ export class ChatsRepository {
       })
       .where(eq(chats.id, chatId))
       .run();
+
+    if (projectChanged) {
+      this.clearMemberSessions(chatId);
+    }
 
     return this.getSummaryById(chatId);
   }
@@ -303,6 +310,14 @@ export class ChatsRepository {
           eq(chatMembers.agentProfileId, agentProfileId),
         ),
       )
+      .run();
+  }
+
+  clearMemberSessions(chatId: string): void {
+    this.handle.db
+      .update(chatMembers)
+      .set({ externalSessionId: null })
+      .where(eq(chatMembers.chatId, chatId))
       .run();
   }
 

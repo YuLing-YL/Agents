@@ -18,6 +18,31 @@ export interface ParsedClaudeEvent {
   toolCalls: ToolCallBlock[];
   resultText?: string;
   isError?: boolean;
+  errors?: string[];
+}
+
+function isStaleSessionError(msg: string): boolean {
+  return /No conversation found with session ID|session(?:_id|\s+id)?\s+not\s+found|conversation\s+not\s+found/i.test(
+    msg,
+  );
+}
+
+function extractClaudeErrorMessage(obj: Record<string, unknown>, fallback: string): string {
+  if (typeof obj.error === 'string' && obj.error.trim()) {
+    return obj.error.trim();
+  }
+  if (
+    obj.error &&
+    typeof obj.error === 'object' &&
+    typeof (obj.error as { message?: unknown }).message === 'string' &&
+    (obj.error as { message: string }).message.trim()
+  ) {
+    return (obj.error as { message: string }).message.trim();
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) {
+    return obj.message.trim();
+  }
+  return fallback;
 }
 
 export function parseClaudeEventLine(line: string): ParsedClaudeEvent | null {
@@ -39,6 +64,12 @@ export function parseClaudeEventLine(line: string): ParsedClaudeEvent | null {
   }
 
   const type = String(obj.type || '');
+  if (type === 'error') {
+    out.isError = true;
+    out.errors = [extractClaudeErrorMessage(obj, 'Claude Code CLI error')];
+    return out;
+  }
+
   if (type === 'assistant' && obj.message && typeof obj.message === 'object') {
     const message = obj.message as { content?: Array<Record<string, unknown>> };
     for (const block of message.content || []) {
@@ -64,6 +95,11 @@ export function parseClaudeEventLine(line: string): ParsedClaudeEvent | null {
     out.isError = Boolean(obj.is_error);
     if (typeof obj.result === 'string') {
       out.resultText = obj.result;
+    }
+    if (Array.isArray(obj.errors)) {
+      out.errors = obj.errors.map((e) => String(e));
+    } else if (out.isError && typeof obj.result === 'string' && obj.result.trim()) {
+      out.errors = [obj.result.trim()];
     }
     return out;
   }
@@ -94,38 +130,12 @@ export class ClaudeCliAdapter implements AgentAdapter {
     const cliPath = ctx.agentProfile.config.cliPath?.trim() || 'claude';
     const permMode = mapTierToClaudeMode(ctx.effectiveTier);
 
-    const args: string[] = [
-      '-p',
-      ctx.prompt,
-      '--output-format',
-      'stream-json',
-      '--verbose',
-      '--permission-mode',
-      permMode,
-    ];
-
-    if (ctx.externalSessionId) {
-      args.push('--resume', ctx.externalSessionId);
-    }
-    if (ctx.agentProfile.modelId) {
-      args.push('--model', ctx.agentProfile.modelId);
-    }
-    const effort = ctx.agentProfile.config.reasoningEffort;
-    if (effort && effort !== 'default') {
-      const mapped =
-        effort === 'minimal' ? 'low' : effort === 'xhigh' ? 'high' : effort;
-      args.push('--effort', mapped);
-    }
-
     const sysAppend = [
       ctx.agentProfile.systemPrompt?.trim(),
       ctx.resolvedPlugins.skillsPromptAppend?.trim(),
     ]
       .filter(Boolean)
       .join('\n\n');
-    if (sysAppend) {
-      args.push('--append-system-prompt', sysAppend);
-    }
 
     let tmpMcpPath: string | null = null;
     if (ctx.resolvedPlugins.mcpServers.length > 0) {
@@ -133,7 +143,6 @@ export class ClaudeCliAdapter implements AgentAdapter {
         'weagent-claude-mcp-',
         ctx.resolvedPlugins.mcpServers,
       );
-      args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
     }
 
     const linkedCtrl = new AbortController();
@@ -141,11 +150,42 @@ export class ClaudeCliAdapter implements AgentAdapter {
     ctx.signal.addEventListener('abort', onAbort, { once: true });
     this.activeControllers.set(ctx.runId, linkedCtrl);
 
-    let sessionId = ctx.externalSessionId;
-    let finalText = '';
-    let streamed = false;
+    const runOnce = async (resumeSessionId: string | null | undefined) => {
+      const args: string[] = [
+        '-p',
+        ctx.prompt,
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--permission-mode',
+        permMode,
+      ];
 
-    try {
+      if (resumeSessionId) {
+        args.push('--resume', resumeSessionId);
+      }
+      if (ctx.agentProfile.modelId) {
+        args.push('--model', ctx.agentProfile.modelId);
+      }
+      const effort = ctx.agentProfile.config.reasoningEffort;
+      if (effort && effort !== 'default') {
+        const mapped =
+          effort === 'minimal' ? 'low' : effort === 'xhigh' ? 'high' : effort;
+        args.push('--effort', mapped);
+      }
+      if (sysAppend) {
+        args.push('--append-system-prompt', sysAppend);
+      }
+      if (tmpMcpPath) {
+        args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
+      }
+
+      let sessionId: string | null = resumeSessionId || null;
+      let finalText = '';
+      let streamed = false;
+      let hadToolCalls = false;
+      let claudeErrors: string[] = [];
+
       const res = await runDetachedCliProcess({
         command: cliPath,
         args,
@@ -178,6 +218,7 @@ export class ClaudeCliAdapter implements AgentAdapter {
           }
 
           for (const tc of parsed.toolCalls) {
+            hadToolCalls = true;
             ctx.emit({
               type: 'tool_call_start',
               runId: ctx.runId,
@@ -186,6 +227,11 @@ export class ClaudeCliAdapter implements AgentAdapter {
               messageId: ctx.messageId,
               toolCall: tc,
             });
+          }
+
+          if (parsed.isError && parsed.errors?.length) {
+            claudeErrors = [...claudeErrors, ...parsed.errors];
+            return;
           }
 
           for (const txt of parsed.textDeltas) {
@@ -215,17 +261,55 @@ export class ClaudeCliAdapter implements AgentAdapter {
         },
       });
 
-      if (res.aborted) {
-        return { externalSessionId: sessionId, finalText, aborted: true };
+      return {
+        aborted: res.aborted,
+        exitCode: res.exitCode,
+        stderr: res.stderr,
+        sessionId,
+        finalText,
+        hadToolCalls,
+        claudeErrors,
+      };
+    };
+
+    try {
+      let attempt = await runOnce(ctx.externalSessionId);
+
+      if (
+        !attempt.aborted &&
+        ctx.externalSessionId &&
+        !attempt.finalText &&
+        !attempt.hadToolCalls &&
+        (attempt.claudeErrors.some(isStaleSessionError) ||
+          isStaleSessionError(attempt.stderr))
+      ) {
+        attempt = await runOnce(null);
       }
 
-      if (res.exitCode !== 0 && !finalText) {
+      if (attempt.aborted) {
+        return {
+          externalSessionId: attempt.sessionId,
+          finalText: attempt.finalText,
+          aborted: true,
+        };
+      }
+
+      if (attempt.claudeErrors.length > 0) {
         throw new Error(
-          `Claude Code CLI 执行失败（exit=${res.exitCode}）：${res.stderr || '请确认已安装 claude 并完成登录'}`,
+          `Claude Code CLI 执行出错：${attempt.claudeErrors.join('; ')}`,
         );
       }
 
-      return { externalSessionId: sessionId, finalText };
+      if (attempt.exitCode !== 0 && !attempt.finalText) {
+        throw new Error(
+          `Claude Code CLI 执行失败（exit=${attempt.exitCode}）：${attempt.stderr || '请确认已安装 claude 并完成登录'}`,
+        );
+      }
+
+      return {
+        externalSessionId: attempt.sessionId,
+        finalText: attempt.finalText,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/ENOENT/.test(msg)) {

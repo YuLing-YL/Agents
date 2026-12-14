@@ -47,8 +47,24 @@ export async function registerChatRoutes(
         maxHops: z.number().int().min(1).max(20).optional(),
       });
       const body = schema.parse(req.body);
+      const prev = ctx.repos.chats.getSummaryById(req.params.id);
       const chat = ctx.repos.chats.update(req.params.id, body);
       if (!chat) return reply.code(404).send({ error: '会话不存在' });
+      if (
+        prev &&
+        body.projectId !== undefined &&
+        body.projectId !== prev.projectId
+      ) {
+        for (const member of prev.members) {
+          if (!member.profile) continue;
+          try {
+            const adapter = ctx.adapters.get(member.profile.providerType);
+            await adapter.disposeSession?.(req.params.id, member.agentProfileId);
+          } catch {
+            // ignore best-effort session cleanup
+          }
+        }
+      }
       ctx.orchestrator.emit({ type: 'chat_updated', chat });
       return { chat };
     },

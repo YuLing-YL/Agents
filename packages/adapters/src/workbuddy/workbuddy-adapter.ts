@@ -67,6 +67,30 @@ export interface ParsedWorkBuddyEvent {
   errors?: string[];
 }
 
+export function isWorkBuddyStaleSessionError(msg: string): boolean {
+  return /No conversation found with session ID|session(?:_id|\s+id)?\s+not\s+found|conversation\s+not\s+found/i.test(
+    msg,
+  );
+}
+
+function extractCliErrorMessage(obj: Record<string, unknown>, fallback: string): string {
+  if (typeof obj.error === 'string' && obj.error.trim()) {
+    return obj.error.trim();
+  }
+  if (
+    obj.error &&
+    typeof obj.error === 'object' &&
+    typeof (obj.error as { message?: unknown }).message === 'string' &&
+    (obj.error as { message: string }).message.trim()
+  ) {
+    return (obj.error as { message: string }).message.trim();
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) {
+    return obj.message.trim();
+  }
+  return fallback;
+}
+
 export function parseWorkBuddyEventLine(line: string): ParsedWorkBuddyEvent | null {
   let obj: Record<string, unknown>;
   try {
@@ -86,6 +110,12 @@ export function parseWorkBuddyEventLine(line: string): ParsedWorkBuddyEvent | nu
   }
 
   const type = String(obj.type || '');
+  if (type === 'error') {
+    out.isError = true;
+    out.errors = [extractCliErrorMessage(obj, 'WorkBuddy CLI error')];
+    return out;
+  }
+
   if (type === 'assistant' && obj.message && typeof obj.message === 'object') {
     const message = obj.message as { content?: Array<Record<string, unknown>> };
     for (const block of message.content || []) {
@@ -114,6 +144,8 @@ export function parseWorkBuddyEventLine(line: string): ParsedWorkBuddyEvent | nu
     }
     if (Array.isArray(obj.errors)) {
       out.errors = obj.errors.map((e) => String(e));
+    } else if (out.isError && typeof obj.result === 'string' && obj.result.trim()) {
+      out.errors = [obj.result.trim()];
     }
     return out;
   }
@@ -213,39 +245,6 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
     const { command, prefixArgs } = this.resolveCli(ctx.agentProfile.config.cliPath);
     const permMode = mapTierToWorkBuddyMode(ctx.effectiveTier);
 
-    const args: string[] = [
-      ...prefixArgs,
-      '-p',
-      '--output-format',
-      'stream-json',
-      '--verbose',
-      '--permission-mode',
-      permMode,
-    ];
-
-    if (ctx.cwd) {
-      args.push('--add-dir', ctx.cwd);
-    }
-    if (ctx.agentProfile.modelId) {
-      args.push('--model', ctx.agentProfile.modelId);
-    }
-    const effort = ctx.agentProfile.config.reasoningEffort;
-    if (effort && effort !== 'default') {
-      args.push('--effort', effort);
-    }
-    if (ctx.externalSessionId) {
-      args.push('--resume', ctx.externalSessionId);
-    }
-
-    let tmpMcpPath: string | null = null;
-    if (ctx.resolvedPlugins.mcpServers.length > 0) {
-      tmpMcpPath = writeTempMcpConfigFile(
-        'weagent-wb-mcp-',
-        ctx.resolvedPlugins.mcpServers,
-      );
-      args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
-    }
-
     const promptParts = [
       ctx.agentProfile.systemPrompt?.trim()
         ? `[系统人设]\n${ctx.agentProfile.systemPrompt.trim()}`
@@ -253,19 +252,56 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
       ctx.resolvedPlugins.skillsPromptAppend?.trim(),
       ctx.prompt,
     ].filter(Boolean);
-    args.push(promptParts.join('\n\n'));
+    const fullPrompt = promptParts.join('\n\n');
+
+    let tmpMcpPath: string | null = null;
+    if (ctx.resolvedPlugins.mcpServers.length > 0) {
+      tmpMcpPath = writeTempMcpConfigFile(
+        'weagent-wb-mcp-',
+        ctx.resolvedPlugins.mcpServers,
+      );
+    }
 
     const linkedCtrl = new AbortController();
     const onAbort = () => linkedCtrl.abort();
     ctx.signal.addEventListener('abort', onAbort, { once: true });
     this.activeControllers.set(ctx.runId, linkedCtrl);
 
-    let sessionId = ctx.externalSessionId;
-    let finalText = '';
-    let streamed = false;
-    let wbErrors: string[] = [];
+    const runOnce = async (resumeSessionId: string | null | undefined) => {
+      const args: string[] = [
+        ...prefixArgs,
+        '-p',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--permission-mode',
+        permMode,
+      ];
 
-    try {
+      if (ctx.cwd) {
+        args.push('--add-dir', ctx.cwd);
+      }
+      if (ctx.agentProfile.modelId) {
+        args.push('--model', ctx.agentProfile.modelId);
+      }
+      const effort = ctx.agentProfile.config.reasoningEffort;
+      if (effort && effort !== 'default') {
+        args.push('--effort', effort);
+      }
+      if (resumeSessionId) {
+        args.push('--resume', resumeSessionId);
+      }
+      if (tmpMcpPath) {
+        args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
+      }
+      args.push(fullPrompt);
+
+      let sessionId: string | null = resumeSessionId || null;
+      let finalText = '';
+      let streamed = false;
+      let hadToolCalls = false;
+      let wbErrors: string[] = [];
+
       const res = await runDetachedCliProcess({
         command,
         args,
@@ -299,6 +335,7 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
           }
 
           for (const tc of parsed.toolCalls) {
+            hadToolCalls = true;
             ctx.emit({
               type: 'tool_call_start',
               runId: ctx.runId,
@@ -310,7 +347,7 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
           }
 
           if (parsed.isError && parsed.errors?.length) {
-            wbErrors = parsed.errors;
+            wbErrors = [...wbErrors, ...parsed.errors];
             return;
           }
 
@@ -345,12 +382,41 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
         },
       });
 
-      if (res.aborted) {
-        return { externalSessionId: sessionId, finalText, aborted: true };
+      return {
+        aborted: res.aborted,
+        exitCode: res.exitCode,
+        stderr: res.stderr,
+        sessionId,
+        finalText,
+        hadToolCalls,
+        wbErrors,
+      };
+    };
+
+    try {
+      let attempt = await runOnce(ctx.externalSessionId);
+
+      if (
+        !attempt.aborted &&
+        ctx.externalSessionId &&
+        !attempt.finalText &&
+        !attempt.hadToolCalls &&
+        (attempt.wbErrors.some(isWorkBuddyStaleSessionError) ||
+          isWorkBuddyStaleSessionError(attempt.stderr))
+      ) {
+        attempt = await runOnce(null);
       }
 
-      if (wbErrors.length > 0) {
-        const joined = wbErrors.join('; ');
+      if (attempt.aborted) {
+        return {
+          externalSessionId: attempt.sessionId,
+          finalText: attempt.finalText,
+          aborted: true,
+        };
+      }
+
+      if (attempt.wbErrors.length > 0) {
+        const joined = attempt.wbErrors.join('; ');
         if (/Authentication required|login/i.test(joined)) {
           const authErr = new Error(
             `WorkBuddy CLI 尚未完成登录授权（WorkBuddy.app 内置的 codebuddy-lite-wb.mjs 为无交互精简版，不支持直接 /login）。请在终端运行 "npm install -g @tencent-ai/codebuddy-code && codebuddy" 完成一次浏览器登录后重试。(${joined})`,
@@ -361,13 +427,20 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
         throw new Error(`WorkBuddy CLI 执行出错：${joined}`);
       }
 
-      if (res.exitCode !== 0 && !finalText) {
+      if (attempt.exitCode !== 0 && !attempt.finalText) {
         throw new Error(
-          `WorkBuddy CLI 退出码 ${res.exitCode}：${res.stderr || '请检查 WorkBuddy 登录状态'}`,
+          `WorkBuddy CLI 退出码 ${attempt.exitCode}：${attempt.stderr || '请检查 WorkBuddy 登录状态'}`,
         );
       }
 
-      return { externalSessionId: sessionId, finalText };
+      if (!attempt.finalText && !attempt.hadToolCalls && attempt.stderr.trim()) {
+        throw new Error(`WorkBuddy CLI 未返回回复：${attempt.stderr.trim()}`);
+      }
+
+      return {
+        externalSessionId: attempt.sessionId,
+        finalText: attempt.finalText,
+      };
     } finally {
       ctx.signal.removeEventListener('abort', onAbort);
       this.activeControllers.delete(ctx.runId);
