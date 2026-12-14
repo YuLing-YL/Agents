@@ -349,3 +349,23 @@
      - 新增失效会话识别（如 `No conversation found with session ID`）：当带 `--resume` 的首轮无正文无工具并报会话不存在时，自动剥离 `--resume` 原地重跑一次新建会话并重绑新 `external_session_id`。
   3. **测试补充（[adapters.test.ts](file:///Users/yuling/code/Agents/packages/adapters/src/adapters.test.ts), [group-handoff.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/group-handoff.test.ts)）**：
      - 补充 `error` 事件解析与假 `.mjs` CLI 失效 `--resume` 自动恢复单测，以及 `PATCH /api/chats/:id` 切换项目清空 `externalSessionId` E2E 测试，全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过。
+
+---
+
+### `rb-016` — `52f4950` (2026-12-13 18:54:36 -0800)
+
+- **完整 Commit Hash**: `52f4950ed93ffee0f85f22a780421d42853aed88`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-016` 或 `git checkout 52f4950`
+  - 回退：`git reset --hard rb-016` 或 `git reset --hard 52f4950`
+- **提交范围**: 6 个文件修改（`apps/daemon`, `apps/desktop`, `apps/web`）
+- **变更内容摘要**:
+  1. **Daemon 防崩溃保护与落盘日志轮转（[index.ts](file:///Users/yuling/code/Agents/apps/daemon/src/index.ts)）**：
+     - 新增 `unhandledRejection` 与 `uncaughtException` 全局兜底捕获（仅 `EADDRINUSE` 端口冲突时退出，非致命管道/子进程异常不拖垮整个 Daemon 服务）。
+     - 启动、关闭信号及异常错误自动追加写入 `~/.weagent/daemon.log`（超 5MB 自动轮转为 `daemon.log.prev`）。
+  2. **Desktop 自动守护拉起（Watchdog）与托盘一键重启（[main.ts](file:///Users/yuling/code/Agents/apps/desktop/src/main.ts), [tray.ts](file:///Users/yuling/code/Agents/apps/desktop/src/tray.ts), [preload.ts](file:///Users/yuling/code/Agents/apps/desktop/src/preload.ts)）**：
+     - Electron 拉起 Daemon 时将 stdout/stderr 重定向至 `~/.weagent/daemon.log`，支持 `/opt/homebrew/bin/node` / `/usr/local/bin/node` 探测与并发启动去重。
+     - 运行期若 Daemon 意外退出，按指数退避（1s 起步、上限 15s、最多 10 次）自动原地重启；彻底退出软件（`Cmd + Q`）时干净结束 Daemon，不用时零内存占用。
+     - 菜单栏托盘新增「重启本地 Daemon 服务」与「查看 Daemon 运行日志」，并通过 preload 暴露 `restartDaemon` / `openDaemonLog` IPC。
+  3. **前端断线横幅一键重启（[desktop.d.ts](file:///Users/yuling/code/Agents/apps/web/src/types/desktop.d.ts), [App.tsx](file:///Users/yuling/code/Agents/apps/web/src/App.tsx)）**：
+     - Electron 桌面模式下，当 `daemonConnected` 为 `false` 时展示「正在自动拉起并重连...」及「重启 Daemon」按键；`pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过，并用临时端口实测确认 `daemon.log` 落盘正常。
