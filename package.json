@@ -7,7 +7,7 @@
     "dev": "concurrently -n daemon,web -c cyan,green \"pnpm --filter @weagent/daemon dev\" \"pnpm --filter @weagent/web dev\"",
     "dev:daemon": "pnpm --filter @weagent/daemon dev",
     "dev:web": "pnpm --filter @weagent/web dev",
-    "dev:desktop": "pnpm --filter @weagent/shared build && pnpm --filter @weagent/storage build && pnpm --filter @weagent/plugin-host build && pnpm --filter @weagent/adapters build && pnpm --filter @weagent/orchestrator build && pnpm --filter @weagent/daemon build && pnpm --filter @weagent/web build && pnpm --filter @weagent/desktop dev",
+    "dev:desktop": "pnpm build && pnpm --filter @weagent/desktop dev",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test"
