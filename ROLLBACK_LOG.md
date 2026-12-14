@@ -331,3 +331,21 @@
      - 将 Daemon `dev` 脚本调整为 `tsx watch --clear-screen=false --include '../../packages/*/dist/**/*.js' src/index.ts`，当底层 workspace 包重新构建产出 `dist/*.js` 时自动触发 Daemon 重载，避免因中间态崩溃导致 `tsx watch` 卡死在原地并保留完整并发日志。
   2. **简化 `dev:desktop` 构建链路（[package.json](file:///Users/yuling/code/Agents/package.json)）**：
      - 将 `dev:desktop` 统一替换为 `pnpm build && pnpm --filter @weagent/desktop dev`，补齐此前遗漏的 `@weagent/mcp-hub` 等全量 workspace 依赖构建，通过 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务验证。
+
+---
+
+### `rb-015` — `b827c94` (2026-12-13 18:38:01 -0800)
+
+- **完整 Commit Hash**: `b827c94cb8c5db04a97cd124fab8c1ffded177c3`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-015` 或 `git checkout b827c94`
+  - 回退：`git reset --hard rb-015` 或 `git reset --hard b827c94`
+- **提交范围**: 6 个文件修改（`packages/storage`, `apps/daemon`, `packages/adapters`）
+- **变更内容摘要**:
+  1. **项目切换自动重置成员外部会话（[chats.repo.ts](file:///Users/yuling/code/Agents/packages/storage/src/repositories/chats.repo.ts), [chats.routes.ts](file:///Users/yuling/code/Agents/apps/daemon/src/routes/chats.routes.ts)）**：
+     - `ChatsRepository` 新增 `clearMemberSessions()`，当 `PATCH /api/chats/:id` 绑定或切换 `projectId`（工作目录 `cwd` 变更）时自动清空所有群成员的 `externalSessionId`，并在路由层顺带调用 `adapter.disposeSession?.()` 回收旧 `cwd` 下的长连接会话，避免旧会话跨目录 `--resume` 失效。
+  2. **WorkBuddy CLI & Claude Code 错误行解析与失效会话自动兜底重跑（[workbuddy-adapter.ts](file:///Users/yuling/code/Agents/packages/adapters/src/workbuddy/workbuddy-adapter.ts), [claude-adapter.ts](file:///Users/yuling/code/Agents/packages/adapters/src/claude/claude-adapter.ts)）**：
+     - 补全 `parseWorkBuddyEventLine()` / `parseClaudeEventLine()` 对 `{"type":"error",...}` 与 `is_error: true` 结果行的提取，防止 CLI 返回错误并以退出码 `0` 结束时气泡静默变成空白 `done`。
+     - 新增失效会话识别（如 `No conversation found with session ID`）：当带 `--resume` 的首轮无正文无工具并报会话不存在时，自动剥离 `--resume` 原地重跑一次新建会话并重绑新 `external_session_id`。
+  3. **测试补充（[adapters.test.ts](file:///Users/yuling/code/Agents/packages/adapters/src/adapters.test.ts), [group-handoff.test.ts](file:///Users/yuling/code/Agents/apps/daemon/test/group-handoff.test.ts)）**：
+     - 补充 `error` 事件解析与假 `.mjs` CLI 失效 `--resume` 自动恢复单测，以及 `PATCH /api/chats/:id` 切换项目清空 `externalSessionId` E2E 测试，全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过。
