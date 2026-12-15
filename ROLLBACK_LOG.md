@@ -58,6 +58,7 @@
 | `rb-016` | `52f4950` (`52f4950ed93ffee0f85f22a780421d42853aed88`) | 2026-12-13 18:54:36 -0800 | Daemon 防崩溃保护与日志轮转、Desktop Watchdog 自动拉起与托盘一键重启 | 已推送至 `origin` |
 | `rb-017` | `c94e172` (`c94e1724b0f4d5af803c8228d817974484a96ff9`) | 2026-12-15 03:20:48 -0800 | Phase 2 验收收口：本机 CLI 登录态实时监控、Node 内置 `node:sqlite` 兼容降级、多适配器与豆包/Gemini 稳定性加固、群聊接力/并行/消息排队及 6 项手动验收全部完成 | 已推送至 `origin` |
 | `rb-018` | `2b81b19` (`2b81b193cebfa429df7186a9a34faeb8de432ea1`) | 2026-12-15 03:26:34 -0800 | Phase 3 Step 1：macOS 托盘实时角标与动态菜单、Dock 角标/弹跳、全局呼出快捷键、待审批/任务完成系统通知点击直达与前端桌面提醒配置面板 | 已推送至 `origin` |
+| `rb-019` | `0d25ebd` (`0d25ebd0d2ec6fde0e3c92ea4dd0e87a80d7242d`) | 2026-12-15 04:22:36 -0800 | 全面修复 6 项实测问题：WorkBuddy/豆包升级 ACP 双向审批与防空转、快捷键键盘录制与 macOS 系统冲突标红拦截、超时/僵尸审批自动清理、会话草稿持久化与富文本内联 `@` 胶囊编辑器 | 已推送至 `origin` |
 
 ---
 
@@ -413,3 +414,24 @@
   3. **桌面提醒配置面板、会话列表待审批徽标与单测覆盖（[DesktopSettingsPopover.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/layout/DesktopSettingsPopover.tsx), [NavRail.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/layout/NavRail.tsx), [ChatList.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/sidebar/ChatList.tsx), [desktop.test.ts](file:///Users/yuling/code/Agents/apps/desktop/src/desktop.test.ts), [desktop-notifications.test.ts](file:///Users/yuling/code/Agents/apps/web/src/lib/desktop-notifications.test.ts)）**：
      - 新增左下角桌面提醒与快捷键设置弹窗（支持测试通知与浏览器 Web Notification 权限引导）；左栏会话项增加琥珀色脉冲「待审批」角标。
      - `pnpm build && pnpm typecheck && pnpm test --force` 全部 15/15 Turbo 任务通过（含 `@weagent/desktop` 3 项与 `@weagent/web` 4 项新增单测）。
+
+---
+
+### `rb-019` — `0d25ebd` (2026-12-15 04:22:36 -0800)
+
+- **完整 Commit Hash**: `0d25ebd0d2ec6fde0e3c92ea4dd0e87a80d7242d`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-019` 或 `git checkout 0d25ebd`
+  - 回退：`git reset --hard rb-019` 或 `git reset --hard 0d25ebd`
+- **提交范围**: 26 个文件修改/新增（`packages/adapters`, `packages/storage`, `packages/orchestrator`, `apps/daemon`, `apps/desktop`, `apps/web`）
+- **变更内容摘要**:
+  1. **ACP 双向协议升级与豆包空转修复（[acp-client.ts](file:///Users/yuling/code/Agents/packages/adapters/src/acp-client.ts), [acp-adapter.ts](file:///Users/yuling/code/Agents/packages/adapters/src/antigravity/acp-adapter.ts), [workbuddy-adapter.ts](file:///Users/yuling/code/Agents/packages/adapters/src/workbuddy/workbuddy-adapter.ts), [doubao-cli-adapter.ts](file:///Users/yuling/code/Agents/packages/adapters/src/doubao/doubao-cli-adapter.ts)）**：
+     - 抽离通用 `AcpWorkerPool`（支持 `clientInfo`、`session/load` 失效自动重建、`session/request_permission` 实时审批桥接与审批期间看门狗暂停）。
+     - `WorkBuddyCliAdapter` 升级为 `codebuddy --acp`（支持 `Write`/`Bash` 在 `ask_all_writes`/`ask_high_risk` 下走实时微信风格审批卡片）；`DoubaoCliAdapter` 升级为 `doubao acp serve`（并将超时默认上调至 90s、超时重试自动清除旧会话 ID 防止重复空转），保留 `-p` 自动回退兼容。
+  2. **全局快捷键键盘录制与 macOS 系统冲突标红拦截（[settings.ts](file:///Users/yuling/code/Agents/apps/desktop/src/settings.ts), [main.ts](file:///Users/yuling/code/Agents/apps/desktop/src/main.ts), [shortcut-recorder.ts](file:///Users/yuling/code/Agents/apps/web/src/lib/shortcut-recorder.ts), [DesktopSettingsPopover.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/layout/DesktopSettingsPopover.tsx)）**：
+     - 新增 `detectReservedShortcutConflict` 拦截 `Cmd+Shift+3/4/5/6` 截图、`Cmd+Space` 等 macOS 系统保留快捷键，命中冲突时标红提示且保留原有效快捷键不被覆盖；前端支持「点击修改快捷键」直接捕捉键盘按键，无需手打。
+  3. **超时/残留僵尸审批自动收敛（[messages.repo.ts](file:///Users/yuling/code/Agents/packages/storage/src/repositories/messages.repo.ts), [server.ts](file:///Users/yuling/code/Agents/apps/daemon/src/server.ts), [router.ts](file:///Users/yuling/code/Agents/packages/orchestrator/src/router.ts), [approvals.routes.ts](file:///Users/yuling/code/Agents/apps/daemon/src/routes/approvals.routes.ts), [ApprovalCard.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/cards/ApprovalCard.tsx), [useAppStore.ts](file:///Users/yuling/code/Agents/apps/web/src/stores/useAppStore.ts), [App.tsx](file:///Users/yuling/code/Agents/apps/web/src/App.tsx)）**：
+     - 回合结束/异常/启动时自动清理非 `streaming` 或过期审批卡片；`/api/approvals/:id/resolve` 对历史残留卡自动返回 `staleCleared: true`；前端倒计时归零及每 10 秒自动校准并同步消除头像/列表/托盘「待审批」角标。
+  4. **会话草稿持久化与富文本内联 `@` 胶囊编辑器（[chat-drafts.ts](file:///Users/yuling/code/Agents/apps/web/src/lib/chat-drafts.ts), [RichMentionInput.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/RichMentionInput.tsx), [Composer.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/Composer.tsx), [ChatList.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/sidebar/ChatList.tsx)）**：
+     - 按会话将输入文本、`@成员` 胶囊与串并行模式持久化到 `localStorage`，左栏展示微信风格红色 `[草稿]` 提示；`@名称` 渲染为不可拆分内联彩色胶囊，支持 `Backspace`/`Delete` 一次整块删除与完整 IME/纯文本粘贴兼容。
+     - 补充全量单测与 E2E 用例，`pnpm build && pnpm typecheck && pnpm test --force` 15/15 Turbo 任务全部通过。
