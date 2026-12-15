@@ -59,6 +59,7 @@
 | `rb-017` | `c94e172` (`c94e1724b0f4d5af803c8228d817974484a96ff9`) | 2026-12-15 03:20:48 -0800 | Phase 2 验收收口：本机 CLI 登录态实时监控、Node 内置 `node:sqlite` 兼容降级、多适配器与豆包/Gemini 稳定性加固、群聊接力/并行/消息排队及 6 项手动验收全部完成 | 已推送至 `origin` |
 | `rb-018` | `2b81b19` (`2b81b193cebfa429df7186a9a34faeb8de432ea1`) | 2026-12-15 03:26:34 -0800 | Phase 3 Step 1：macOS 托盘实时角标与动态菜单、Dock 角标/弹跳、全局呼出快捷键、待审批/任务完成系统通知点击直达与前端桌面提醒配置面板 | 已推送至 `origin` |
 | `rb-019` | `0d25ebd` (`0d25ebd0d2ec6fde0e3c92ea4dd0e87a80d7242d`) | 2026-12-15 04:22:36 -0800 | 全面修复 6 项实测问题：WorkBuddy/豆包升级 ACP 双向审批与防空转、快捷键键盘录制与 macOS 系统冲突标红拦截、超时/僵尸审批自动清理、会话草稿持久化与富文本内联 `@` 胶囊编辑器 | 已推送至 `origin` |
+| `rb-020` | `78cfabe` (`78cfabec63cae0c93c5ea223c427857f05fb4e8f`) | 2026-12-15 04:27:27 -0800 | 修复 `@提及` 补全弹窗在松开方向键时高亮索引被重置回第一项的问题 | 已推送至 `origin` |
 
 ---
 
@@ -435,3 +436,17 @@
   4. **会话草稿持久化与富文本内联 `@` 胶囊编辑器（[chat-drafts.ts](file:///Users/yuling/code/Agents/apps/web/src/lib/chat-drafts.ts), [RichMentionInput.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/RichMentionInput.tsx), [Composer.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/Composer.tsx), [ChatList.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/sidebar/ChatList.tsx)）**：
      - 按会话将输入文本、`@成员` 胶囊与串并行模式持久化到 `localStorage`，左栏展示微信风格红色 `[草稿]` 提示；`@名称` 渲染为不可拆分内联彩色胶囊，支持 `Backspace`/`Delete` 一次整块删除与完整 IME/纯文本粘贴兼容。
      - 补充全量单测与 E2E 用例，`pnpm build && pnpm typecheck && pnpm test --force` 15/15 Turbo 任务全部通过。
+
+---
+
+### `rb-020` — `78cfabe` (2026-12-15 04:27:27 -0800)
+
+- **完整 Commit Hash**: `78cfabec63cae0c93c5ea223c427857f05fb4e8f`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-020` 或 `git checkout 78cfabe`
+  - 回退：`git reset --hard rb-020` 或 `git reset --hard 78cfabe`
+- **提交范围**: 2 个文件修改（`apps/web/src/features/chat/RichMentionInput.tsx`, `apps/web/src/features/chat/Composer.tsx`）
+- **变更内容摘要**:
+  1. **修复 `@提及` 方向键选人回弹 Bug**：
+     - [RichMentionInput.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/RichMentionInput.tsx) 在 `onKeyUp` 中跳过 `ArrowDown` / `ArrowUp` / `Enter` / `Tab` / `Escape` 触发的重复 `@` 检测；
+     - [Composer.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/Composer.tsx) 在 `handleMentionQueryChange` 中仅当 `q !== mentionQuery` 时才重置 `mentionIdx` 为 `0`，全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过。
