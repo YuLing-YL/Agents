@@ -53,6 +53,10 @@
 | `rb-011` | `603e47f` (`603e47f84c1e6faaadffdaa161061670712b2a97`) | 2026-12-13 05:56:07 -0800 | 稳定性加固 + 体验打磨 + 路线图更新：审批超时自动释放写锁、MCP 45 秒提醒与本会话放行、MCP 连接池与目录去重、进程树清理测试及 Phase 3 规划更新 | 已推送至 `origin` |
 | `rb-012` | `1cdf5ad` (`1cdf5ade28c137584df770684832e3e9621fe8f8`) | 2026-12-13 17:16:12 -0800 | 完整适配本机官方豆包 CLI (`@bytedance/doubao-cli` v2.40)：动态拉取 18 个模型与推理强度、修复 `stream_event` / `[cli-chat]` 日志解析、支持 `-p -` 管道传参与四档权限映射 | 已推送至 `origin` |
 | `rb-013` | `dac8a57` (`dac8a576176f169fdd787bb984be26e8ce96afd0`) | 2026-12-13 17:22:02 -0800 | 群聊成员动态增删（顶栏弹窗 + 右侧栏）与行内快捷创建新成员（创建群聊 / 群成员管理通用），并在 `PROJECT_PLAN.md` 写入 Phase 2 实测验收清单 | 已推送至 `origin` |
+| `rb-014` | `539d7a0` (`539d7a0bf9e96d58bd88463bd2067189750930bd`) | 2026-12-13 17:28:44 -0800 | 加固 `pnpm dev` 热重载监听与简化 `dev:desktop` 构建链路 | 已推送至 `origin` |
+| `rb-015` | `b827c94` (`b827c94cb8c5db04a97cd124fab8c1ffded177c3`) | 2026-12-13 18:38:01 -0800 | 项目切换自动重置成员外部会话、WorkBuddy/Claude 错误行解析与失效 `--resume` 自动恢复 | 已推送至 `origin` |
+| `rb-016` | `52f4950` (`52f4950ed93ffee0f85f22a780421d42853aed88`) | 2026-12-13 18:54:36 -0800 | Daemon 防崩溃保护与日志轮转、Desktop Watchdog 自动拉起与托盘一键重启 | 已推送至 `origin` |
+| `rb-017` | `c94e172` (`c94e1724b0f4d5af803c8228d817974484a96ff9`) | 2026-12-15 03:20:48 -0800 | Phase 2 验收收口：本机 CLI 登录态实时监控、Node 内置 `node:sqlite` 兼容降级、多适配器与豆包/Gemini 稳定性加固、群聊接力/并行/消息排队及 6 项手动验收全部完成 | 已推送至 `origin` |
 
 ---
 
@@ -369,3 +373,22 @@
      - 菜单栏托盘新增「重启本地 Daemon 服务」与「查看 Daemon 运行日志」，并通过 preload 暴露 `restartDaemon` / `openDaemonLog` IPC。
   3. **前端断线横幅一键重启（[desktop.d.ts](file:///Users/yuling/code/Agents/apps/web/src/types/desktop.d.ts), [App.tsx](file:///Users/yuling/code/Agents/apps/web/src/App.tsx)）**：
      - Electron 桌面模式下，当 `daemonConnected` 为 `false` 时展示「正在自动拉起并重连...」及「重启 Daemon」按键；`pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过，并用临时端口实测确认 `daemon.log` 落盘正常。
+
+---
+
+### `rb-017` — `c94e172` (2026-12-15 03:20:48 -0800)
+
+- **完整 Commit Hash**: `c94e1724b0f4d5af803c8228d817974484a96ff9`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-017` 或 `git checkout c94e172`
+  - 回退：`git reset --hard rb-017` 或 `git reset --hard c94e172`
+- **提交范围**: 38 个文件修改/新增（`PROJECT_PLAN.md`, `packages/shared`, `packages/storage`, `packages/adapters`, `packages/orchestrator`, `apps/daemon`, `apps/web`）
+- **变更内容摘要**:
+  1. **本机 CLI 登录态实时监控与诊断面板（[auth-status.ts](file:///Users/yuling/code/Agents/packages/adapters/src/auth-status.ts), [auth-status.routes.ts](file:///Users/yuling/code/Agents/apps/daemon/src/routes/auth-status.routes.ts), [AuthStatusPopover.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/layout/AuthStatusPopover.tsx), [NavRail.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/layout/NavRail.tsx)）**：
+     - 新增 `/api/auth/status` 与 WS 事件 `cli_auth_updated`，在左栏底部提供登录状态角标与弹出面板，支持一键复制登录命令。
+  2. **Node 内置 `node:sqlite` 兼容降级（[node-sqlite-compat.ts](file:///Users/yuling/code/Agents/packages/storage/src/node-sqlite-compat.ts), [db.ts](file:///Users/yuling/code/Agents/packages/storage/src/db.ts)）**：
+     - 当 `better-sqlite3` 原生模块不可用时自动降级到 `node:sqlite` `DatabaseSync` 兼容层，补充对应单测验证。
+  3. **多适配器协议加固与豆包/Gemini 稳定性优化（`packages/adapters`）**：
+     - 加固 `antigravity`、`claude`、`codex`、`deepseek-harness`、`doubao-cli`、`gemini`、`workbuddy` 适配器错误识别、看门狗重试与失效 `--resume` 会话自动重跑。
+  4. **群聊顺序/并行接力、排队发送与 Phase 2 验收收口（`packages/orchestrator`, `apps/daemon`, `apps/web`, [PROJECT_PLAN.md](file:///Users/yuling/code/Agents/PROJECT_PLAN.md)）**：
+     - 完善群聊顺序/并行分发、`Composer` 运行中消息排队发送与 `ChatView` 上下文重置；Phase 2 手动实测验收清单 6 项全部勾完，全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过。
