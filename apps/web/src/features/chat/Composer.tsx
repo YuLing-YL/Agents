@@ -271,8 +271,10 @@ export function Composer({ chat }: { chat: ChatSummary }) {
       setMentionQuery(null);
       return;
     }
-    setMentionQuery(q);
-    setMentionIdx(0);
+    if (q !== mentionQuery) {
+      setMentionQuery(q);
+      setMentionIdx(0);
+    }
   };
 
   const insertMention = (agentId: string, name: string) => {

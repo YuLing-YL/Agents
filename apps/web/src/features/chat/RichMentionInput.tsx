@@ -492,8 +492,17 @@ export const RichMentionInput = forwardRef<
           emitDomChange();
           checkMentionTrigger();
         }}
-        onKeyUp={() => {
+        onKeyUp={(e) => {
           if (composingRef.current) return;
+          if (
+            e.key === 'ArrowDown' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'Enter' ||
+            e.key === 'Tab' ||
+            e.key === 'Escape'
+          ) {
+            return;
+          }
           checkMentionTrigger();
         }}
         onMouseUp={() => checkMentionTrigger()}
