@@ -57,6 +57,7 @@
 | `rb-015` | `b827c94` (`b827c94cb8c5db04a97cd124fab8c1ffded177c3`) | 2026-12-13 18:38:01 -0800 | 项目切换自动重置成员外部会话、WorkBuddy/Claude 错误行解析与失效 `--resume` 自动恢复 | 已推送至 `origin` |
 | `rb-016` | `52f4950` (`52f4950ed93ffee0f85f22a780421d42853aed88`) | 2026-12-13 18:54:36 -0800 | Daemon 防崩溃保护与日志轮转、Desktop Watchdog 自动拉起与托盘一键重启 | 已推送至 `origin` |
 | `rb-017` | `c94e172` (`c94e1724b0f4d5af803c8228d817974484a96ff9`) | 2026-12-15 03:20:48 -0800 | Phase 2 验收收口：本机 CLI 登录态实时监控、Node 内置 `node:sqlite` 兼容降级、多适配器与豆包/Gemini 稳定性加固、群聊接力/并行/消息排队及 6 项手动验收全部完成 | 已推送至 `origin` |
+| `rb-018` | `2b81b19` (`2b81b193cebfa429df7186a9a34faeb8de432ea1`) | 2026-12-15 03:26:34 -0800 | Phase 3 Step 1：macOS 托盘实时角标与动态菜单、Dock 角标/弹跳、全局呼出快捷键、待审批/任务完成系统通知点击直达与前端桌面提醒配置面板 | 已推送至 `origin` |
 
 ---
 
@@ -392,3 +393,23 @@
      - 加固 `antigravity`、`claude`、`codex`、`deepseek-harness`、`doubao-cli`、`gemini`、`workbuddy` 适配器错误识别、看门狗重试与失效 `--resume` 会话自动重跑。
   4. **群聊顺序/并行接力、排队发送与 Phase 2 验收收口（`packages/orchestrator`, `apps/daemon`, `apps/web`, [PROJECT_PLAN.md](file:///Users/yuling/code/Agents/PROJECT_PLAN.md)）**：
      - 完善群聊顺序/并行分发、`Composer` 运行中消息排队发送与 `ChatView` 上下文重置；Phase 2 手动实测验收清单 6 项全部勾完，全量 `pnpm build && pnpm typecheck && pnpm test` 15/15 Turbo 任务通过。
+
+---
+
+### `rb-018` — `2b81b19` (2026-12-15 03:26:34 -0800)
+
+- **完整 Commit Hash**: `2b81b193cebfa429df7186a9a34faeb8de432ea1`
+- **快速回滚命令**:
+  - 查看：`git checkout rb-018` 或 `git checkout 2b81b19`
+  - 回退：`git reset --hard rb-018` 或 `git reset --hard 2b81b19`
+- **提交范围**: 17 个文件修改/新增（`PROJECT_PLAN.md`, `apps/desktop`, `apps/web`）
+- **变更内容摘要**:
+  1. **Electron 桌面原生偏好、托盘实时状态与全局快捷键（[settings.ts](file:///Users/yuling/code/Agents/apps/desktop/src/settings.ts), [native-helpers.ts](file:///Users/yuling/code/Agents/apps/desktop/src/native-helpers.ts), [tray.ts](file:///Users/yuling/code/Agents/apps/desktop/src/tray.ts), [main.ts](file:///Users/yuling/code/Agents/apps/desktop/src/main.ts), [preload.ts](file:///Users/yuling/code/Agents/apps/desktop/src/preload.ts)）**：
+     - 新增 `desktop-settings.json` 偏好持久化与 `globalShortcut` 注册（默认 `CommandOrControl+Shift+Space` 一键显示/隐藏主窗口），实时反馈冲突状态。
+     - 菜单栏托盘支持 macOS `tray.setTitle` 实时显示 `⚠待审批 / 未读 / ⏳运行中` 摘要，动态生成托盘菜单（直达待审批会话、显示/隐藏窗口、通知总开关、重启 Daemon、查看日志、退出），并同步更新 Dock 角标（`app.setBadgeCount`）与后台 Dock 弹跳（`app.dock?.bounce`）。
+  2. **主动系统通知与点击直达定位（[notifications.ts](file:///Users/yuling/code/Agents/apps/desktop/src/notifications.ts), [desktop-notifications.ts](file:///Users/yuling/code/Agents/apps/web/src/lib/desktop-notifications.ts), [useAppStore.ts](file:///Users/yuling/code/Agents/apps/web/src/stores/useAppStore.ts), [App.tsx](file:///Users/yuling/code/Agents/apps/web/src/App.tsx), [ChatView.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/chat/ChatView.tsx)）**：
+     - 待审批（`approval_required` / `handoff_created` / `external_handoff_required`）在后台或非当前会话到达时立即弹出紧急系统通知；任务完成/出错支持按后台策略触发通知（含 4 秒去重器与实例持有防 GC 丢失回调）。
+     - 点击通知自动拉起并聚焦窗口、跳转至目标会话并滚动高亮定位对应消息气泡；修复窗口未聚焦时自动清零未读的问题，回到前台自动同步已读。
+  3. **桌面提醒配置面板、会话列表待审批徽标与单测覆盖（[DesktopSettingsPopover.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/layout/DesktopSettingsPopover.tsx), [NavRail.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/layout/NavRail.tsx), [ChatList.tsx](file:///Users/yuling/code/Agents/apps/web/src/features/sidebar/ChatList.tsx), [desktop.test.ts](file:///Users/yuling/code/Agents/apps/desktop/src/desktop.test.ts), [desktop-notifications.test.ts](file:///Users/yuling/code/Agents/apps/web/src/lib/desktop-notifications.test.ts)）**：
+     - 新增左下角桌面提醒与快捷键设置弹窗（支持测试通知与浏览器 Web Notification 权限引导）；左栏会话项增加琥珀色脉冲「待审批」角标。
+     - `pnpm build && pnpm typecheck && pnpm test --force` 全部 15/15 Turbo 任务通过（含 `@weagent/desktop` 3 项与 `@weagent/web` 4 项新增单测）。
