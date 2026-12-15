@@ -19,6 +19,14 @@ import type {
   UnifiedEvent,
 } from '@weagent/shared';
 import { api } from '../lib/api';
+import {
+  DEFAULT_WEB_NOTIFICATION_PREFS,
+  dispatchDesktopNotification,
+  evaluateNotificationForEvent,
+  loadWebNotificationPrefs,
+  saveWebNotificationPrefs,
+} from '../lib/desktop-notifications';
+import type { DesktopPreferences } from '../types/desktop';
 
 export type NavTab = 'chats' | 'contacts' | 'plugins' | 'projects';
 export type RightTab = 'artifacts' | 'files' | 'settings';
@@ -75,6 +83,12 @@ interface AppState {
   cliAuthChecking: boolean;
   cliAuthCheckedAt: number | null;
 
+  pendingApprovalsByChat: Record<string, string[]>;
+  highlightedMessageId: string | null;
+  desktopPrefs: DesktopPreferences;
+  desktopShortcutRegistered: boolean;
+  desktopShortcutError: string | null;
+
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
   setDaemonConnected: (connected: boolean) => void;
@@ -120,6 +134,13 @@ interface AppState {
   ) => void;
   clearPendingContactDraft: () => void;
 
+  loadDesktopPreferences: () => Promise<void>;
+  updateDesktopPreferences: (
+    patch: Partial<DesktopPreferences>,
+  ) => Promise<void>;
+  markActiveChatReadIfFocused: () => Promise<void>;
+  navigateToChatMessage: (chatId: string, messageId?: string) => Promise<void>;
+
   handleWsEvent: (event: UnifiedEvent) => void;
 }
 
@@ -132,13 +153,113 @@ if (typeof document !== 'undefined') {
   document.documentElement.setAttribute('data-theme', savedTheme);
 }
 
-function syncDesktopBadge(chats: ChatSummary[]) {
-  const total = chats.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
-  window.weagentDesktop?.setBadgeCount(total).catch(() => {});
+function isDocumentActive(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.hasFocus() && document.visibilityState !== 'hidden';
+}
+
+function extractPendingApprovalIds(messages: Message[]): string[] {
+  const ids = new Set<string>();
+  for (const msg of messages) {
+    for (const block of msg.blocks) {
+      if (block.type === 'approval_card' && block.status === 'pending') {
+        ids.add(block.approvalId);
+      } else if (
+        block.type === 'handoff_card' &&
+        block.status === 'pending_approval'
+      ) {
+        ids.add(block.handoffId);
+      } else if (
+        block.type === 'external_handoff_card' &&
+        block.status === 'waiting_reply'
+      ) {
+        ids.add(block.handoffId);
+      }
+    }
+  }
+  return Array.from(ids);
+}
+
+function addPendingId(
+  map: Record<string, string[]>,
+  chatId: string,
+  id: string,
+): Record<string, string[]> {
+  const prev = map[chatId] || [];
+  if (prev.includes(id)) return map;
+  return { ...map, [chatId]: [...prev, id] };
+}
+
+function removePendingId(
+  map: Record<string, string[]>,
+  chatId: string,
+  id: string,
+): Record<string, string[]> {
+  const prev = map[chatId];
+  if (!prev || !prev.includes(id)) return map;
+  const next = prev.filter((item) => item !== id);
+  if (next.length === 0) {
+    const copy = { ...map };
+    delete copy[chatId];
+    return copy;
+  }
+  return { ...map, [chatId]: next };
+}
+
+function syncDesktopStatus(state: {
+  chats: ChatSummary[];
+  pendingApprovalsByChat: Record<string, string[]>;
+  runningRunsByChat: Record<string, string[]>;
+  daemonConnected: boolean;
+}) {
+  const unreadCount = state.chats.reduce(
+    (acc, c) => acc + (c.unreadCount || 0),
+    0,
+  );
+  let pendingApprovalCount = 0;
+  let pendingApprovalChatId: string | null = null;
+  for (const [chatId, ids] of Object.entries(state.pendingApprovalsByChat)) {
+    if (ids.length > 0) {
+      pendingApprovalCount += ids.length;
+      if (!pendingApprovalChatId) {
+        pendingApprovalChatId = chatId;
+      }
+    }
+  }
+  const runningCount = Object.values(state.runningRunsByChat).reduce(
+    (acc, ids) => acc + ids.length,
+    0,
+  );
+
+  if (typeof document !== 'undefined') {
+    if (pendingApprovalCount > 0) {
+      document.title = `[待审批 ${pendingApprovalCount}] WeAgent`;
+    } else if (unreadCount > 0) {
+      document.title = `(${unreadCount}) WeAgent`;
+    } else {
+      document.title = 'WeAgent';
+    }
+  }
+
+  if (window.weagentDesktop?.syncDesktopStatus) {
+    window.weagentDesktop
+      .syncDesktopStatus({
+        unreadCount,
+        pendingApprovalCount,
+        pendingApprovalChatId,
+        runningCount,
+        daemonConnected: state.daemonConnected,
+      })
+      .catch(() => {});
+  } else {
+    const total = Math.max(unreadCount, pendingApprovalCount);
+    window.weagentDesktop?.setBadgeCount(total).catch(() => {});
+  }
 }
 
 const manuallyAbortedChats = new Set<string>();
 const queueFlushTimers = new Map<string, number>();
+let highlightTimerId: number | null = null;
 
 function hasPendingHandoffCard(messages: Message[] | undefined): boolean {
   if (!messages?.length) return false;
@@ -185,6 +306,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   cliAuthChecking: false,
   cliAuthCheckedAt: null,
 
+  pendingApprovalsByChat: {},
+  highlightedMessageId: null,
+  desktopPrefs:
+    typeof window !== 'undefined' && !window.weagentDesktop?.isElectron
+      ? loadWebNotificationPrefs()
+      : { ...DEFAULT_WEB_NOTIFICATION_PREFS },
+  desktopShortcutRegistered: false,
+  desktopShortcutError: null,
+
   setTheme: (theme) => {
     localStorage.setItem('weagent_theme', theme);
     document.documentElement.setAttribute('data-theme', theme);
@@ -207,9 +337,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         runningRunsByChat: {},
         memberStates: {},
       });
+      syncDesktopStatus(get());
       return;
     }
     set({ daemonConnected: true });
+    syncDesktopStatus(get());
     void get().bootstrap();
   },
 
@@ -238,7 +370,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.listChats(),
         api.listPlugins(),
       ]);
-      syncDesktopBadge(chatRes.chats);
       set({
         daemonConnected: true,
         health,
@@ -248,6 +379,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         chats: chatRes.chats,
         plugins: pluginRes.plugins,
       });
+      syncDesktopStatus(get());
 
       const currentActive = get().activeChatId;
       const targetChat =
@@ -301,8 +433,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshChats: async () => {
     const { chats } = await api.listChats();
-    syncDesktopBadge(chats);
     set({ chats });
+    syncDesktopStatus(get());
   },
 
   refreshProjects: async () => {
@@ -366,12 +498,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         const nextChats = s.chats.map((c) =>
           c.id === chatId ? readRes.chat : c,
         );
-        syncDesktopBadge(nextChats);
+        const pendingIds = extractPendingApprovalIds(messages);
+        const nextPending = { ...s.pendingApprovalsByChat };
+        if (pendingIds.length > 0) {
+          nextPending[chatId] = pendingIds;
+        } else {
+          delete nextPending[chatId];
+        }
         return {
           messagesByChat: { ...s.messagesByChat, [chatId]: messages },
           chats: nextChats,
+          pendingApprovalsByChat: nextPending,
         };
       });
+      syncDesktopStatus(get());
       if (readRes.chat.projectId) {
         await get().loadProjectContext(readRes.chat.projectId);
       }
@@ -681,6 +821,75 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ pendingContactDraft: null });
   },
 
+  loadDesktopPreferences: async () => {
+    if (window.weagentDesktop?.getDesktopPreferences) {
+      try {
+        const res = await window.weagentDesktop.getDesktopPreferences();
+        set({
+          desktopPrefs: res.preferences,
+          desktopShortcutRegistered: res.shortcutRegistered,
+          desktopShortcutError: res.shortcutError,
+        });
+      } catch {
+        // ignore IPC failure
+      }
+      return;
+    }
+    set({
+      desktopPrefs: loadWebNotificationPrefs(),
+      desktopShortcutRegistered: false,
+      desktopShortcutError: null,
+    });
+  },
+
+  updateDesktopPreferences: async (patch) => {
+    if (window.weagentDesktop?.updateDesktopPreferences) {
+      const res = await window.weagentDesktop.updateDesktopPreferences(patch);
+      set({
+        desktopPrefs: res.preferences,
+        desktopShortcutRegistered: res.shortcutRegistered,
+        desktopShortcutError: res.shortcutError,
+      });
+      return;
+    }
+    const next = saveWebNotificationPrefs(patch);
+    set({ desktopPrefs: next });
+  },
+
+  markActiveChatReadIfFocused: async () => {
+    if (!isDocumentActive()) return;
+    const state = get();
+    if (state.activeNav !== 'chats' || !state.activeChatId) return;
+    const activeChat = state.chats.find((c) => c.id === state.activeChatId);
+    if (!activeChat || activeChat.unreadCount <= 0) return;
+
+    try {
+      const { chat } = await api.markChatRead(activeChat.id);
+      set((s) => ({
+        chats: s.chats.map((c) => (c.id === chat.id ? chat : c)),
+      }));
+      syncDesktopStatus(get());
+    } catch {
+      // ignore
+    }
+  },
+
+  navigateToChatMessage: async (chatId, messageId) => {
+    await get().selectChat(chatId);
+    if (messageId) {
+      if (highlightTimerId !== null) {
+        window.clearTimeout(highlightTimerId);
+      }
+      set({ highlightedMessageId: messageId });
+      highlightTimerId = window.setTimeout(() => {
+        highlightTimerId = null;
+        if (get().highlightedMessageId === messageId) {
+          set({ highlightedMessageId: null });
+        }
+      }, 3500);
+    }
+  },
+
   handleWsEvent: (event) => {
     if (event.type === 'hello' || event.type === 'pong') return;
 
@@ -691,8 +900,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? s.chats.map((c) => (c.id === event.chat.id ? event.chat : c))
           : [event.chat, ...s.chats];
 
-        // If user is currently viewing this chat, keep unreadCount visually 0 and mark read
-        if (s.activeChatId === event.chat.id && event.chat.unreadCount > 0) {
+        // Only auto-clear unread when user is actively viewing this chat in a focused window
+        if (
+          s.activeChatId === event.chat.id &&
+          s.activeNav === 'chats' &&
+          isDocumentActive() &&
+          event.chat.unreadCount > 0
+        ) {
           nextChats = nextChats.map((c) =>
             c.id === event.chat.id ? { ...c, unreadCount: 0 } : c,
           );
@@ -703,9 +917,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
           return b.updatedAt - a.updatedAt;
         });
-        syncDesktopBadge(nextChats);
         return { chats: nextChats };
       });
+      syncDesktopStatus(get());
       return;
     }
 
@@ -775,6 +989,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           },
         };
       });
+      syncDesktopStatus(get());
       return;
     }
 
@@ -844,11 +1059,45 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
+    const notifyIfNeeded = (
+      chatId: string,
+      agentProfileId: string,
+      targetEvent: UnifiedEvent,
+    ) => {
+      const state = get();
+      const chatObj = state.chats.find((c) => c.id === chatId);
+      const agentObj = state.agents.find((a) => a.id === agentProfileId);
+      const payload = evaluateNotificationForEvent(targetEvent, {
+        prefs: state.desktopPrefs,
+        windowFocused: isDocumentActive(),
+        activeNav: state.activeNav,
+        activeChatId: state.activeChatId,
+        chatTitle: chatObj?.title,
+        agentName: agentObj?.name,
+      });
+      if (payload) {
+        void dispatchDesktopNotification(payload, (clicked) => {
+          if (clicked.chatId) {
+            void get().navigateToChatMessage(clicked.chatId, clicked.messageId);
+          }
+        });
+      }
+    };
+
     if (event.type === 'approval_required') {
       updateMessage(event.chatId, event.messageId, (msg) => ({
         ...msg,
         blocks: [...msg.blocks, event.approval],
       }));
+      set((s) => ({
+        pendingApprovalsByChat: addPendingId(
+          s.pendingApprovalsByChat,
+          event.chatId,
+          event.approval.approvalId,
+        ),
+      }));
+      syncDesktopStatus(get());
+      notifyIfNeeded(event.chatId, event.agentProfileId, event);
       return;
     }
 
@@ -861,6 +1110,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             : b,
         ),
       }));
+      set((s) => ({
+        pendingApprovalsByChat: removePendingId(
+          s.pendingApprovalsByChat,
+          event.chatId,
+          event.approvalId,
+        ),
+      }));
+      syncDesktopStatus(get());
       return;
     }
 
@@ -869,6 +1126,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...msg,
         blocks: [...msg.blocks, event.handoff],
       }));
+      set((s) => ({
+        pendingApprovalsByChat: addPendingId(
+          s.pendingApprovalsByChat,
+          event.chatId,
+          event.handoff.handoffId,
+        ),
+      }));
+      syncDesktopStatus(get());
+      notifyIfNeeded(event.chatId, event.agentProfileId, event);
       return;
     }
 
@@ -881,6 +1147,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             : b,
         ),
       }));
+      set((s) => ({
+        pendingApprovalsByChat: removePendingId(
+          s.pendingApprovalsByChat,
+          event.chatId,
+          event.handoffId,
+        ),
+      }));
+      syncDesktopStatus(get());
       return;
     }
 
@@ -900,6 +1174,17 @@ export const useAppStore = create<AppState>((set, get) => ({
             : [...msg.blocks, event.handoff],
         };
       });
+      if (event.handoff.status === 'pending_approval') {
+        set((s) => ({
+          pendingApprovalsByChat: addPendingId(
+            s.pendingApprovalsByChat,
+            event.chatId,
+            event.handoff.handoffId,
+          ),
+        }));
+        syncDesktopStatus(get());
+        notifyIfNeeded(event.chatId, event.agentProfileId, event);
+      }
       return;
     }
 
@@ -921,6 +1206,16 @@ export const useAppStore = create<AppState>((set, get) => ({
             : b,
         ),
       }));
+      if (event.status !== 'pending_approval') {
+        set((s) => ({
+          pendingApprovalsByChat: removePendingId(
+            s.pendingApprovalsByChat,
+            event.chatId,
+            event.handoffId,
+          ),
+        }));
+        syncDesktopStatus(get());
+      }
       return;
     }
 
@@ -959,6 +1254,18 @@ export const useAppStore = create<AppState>((set, get) => ({
           );
         }
 
+        const nextPending = { ...s.pendingApprovalsByChat };
+        if (list.length > 0) {
+          const remainingIds = extractPendingApprovalIds(nextList);
+          if (remainingIds.length > 0) {
+            nextPending[event.chatId] = remainingIds;
+          } else {
+            delete nextPending[event.chatId];
+          }
+        } else if (event.type === 'run_aborted') {
+          delete nextPending[event.chatId];
+        }
+
         return {
           runningRunsByChat: {
             ...s.runningRunsByChat,
@@ -968,8 +1275,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             ...s.messagesByChat,
             [event.chatId]: nextList,
           },
+          pendingApprovalsByChat: nextPending,
         };
       });
+
+      syncDesktopStatus(get());
+      if (event.type === 'message_completed' || event.type === 'run_error') {
+        notifyIfNeeded(event.chatId, event.agentProfileId, event);
+      }
 
       const activeChat = get().chats.find((c) => c.id === event.chatId);
       if (activeChat?.projectId) {

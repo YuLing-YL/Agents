@@ -3,14 +3,33 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, shell, type Tray } from 'electron';
-import { createAppTray } from './tray.js';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  shell,
+} from 'electron';
+import {
+  computeDockBadgeCount,
+  type DesktopNotificationPayload,
+  type DesktopStatusPayload,
+  type TrayStatusState,
+} from './native-helpers.js';
+import { showDesktopNotification } from './notifications.js';
+import {
+  loadDesktopPreferences,
+  saveDesktopPreferences,
+  type DesktopPreferences,
+} from './settings.js';
+import { createAppTray, type AppTrayController } from './tray.js';
 
 const DAEMON_PORT = Number(process.env.WEAGENT_PORT || 4789);
 const DAEMON_URL = `http://127.0.0.1:${DAEMON_PORT}`;
 
 let mainWindow: BrowserWindow | null = null;
-let tray: Tray | null = null;
+let trayController: AppTrayController | null = null;
 let managedDaemonProc: ChildProcess | null = null;
 let isQuitting = false;
 let daemonStartedAt = 0;
@@ -18,6 +37,37 @@ let consecutiveFailures = 0;
 let restartTimer: NodeJS.Timeout | null = null;
 let restartingDaemon = false;
 let ensurePromise: Promise<boolean> | null = null;
+
+let preferences: DesktopPreferences = loadDesktopPreferences();
+let shortcutRegistered = false;
+let shortcutError: string | null = null;
+let windowFinishedLoading = false;
+let pendingNavigation: { chatId: string; messageId?: string } | null = null;
+let latestStatus: DesktopStatusPayload = {
+  unreadCount: 0,
+  pendingApprovalCount: 0,
+  pendingApprovalChatId: null,
+  runningCount: 0,
+  daemonConnected: false,
+};
+
+function getTrayStatusState(): TrayStatusState {
+  return {
+    ...latestStatus,
+    globalShortcut: preferences.globalShortcut,
+    shortcutRegistered,
+    notificationsEnabled: preferences.notificationsEnabled,
+  };
+}
+
+function getPreferencesResponse() {
+  return {
+    preferences,
+    shortcutRegistered,
+    shortcutError,
+    platform: process.platform,
+  };
+}
 
 function getDaemonLogPath(): string {
   const dataDir =
@@ -191,7 +241,90 @@ async function restartDaemon(): Promise<boolean> {
   }
 }
 
+function showAndFocusMainWindow(): void {
+  if (!mainWindow) {
+    createMainWindow();
+  }
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  if (process.platform === 'darwin') {
+    app.focus({ steal: true });
+  }
+  mainWindow.focus();
+}
+
+function toggleMainWindow(): void {
+  if (!mainWindow) {
+    showAndFocusMainWindow();
+    return;
+  }
+  if (mainWindow.isVisible() && mainWindow.isFocused()) {
+    mainWindow.hide();
+    return;
+  }
+  showAndFocusMainWindow();
+}
+
+function navigateToChat(chatId: string, messageId?: string): void {
+  showAndFocusMainWindow();
+  const target = { chatId, ...(messageId ? { messageId } : {}) };
+  if (mainWindow && windowFinishedLoading) {
+    mainWindow.webContents.send('weagent:navigateToChat', target);
+  } else {
+    pendingNavigation = target;
+  }
+}
+
+function applyGlobalShortcut(accelerator: string): {
+  ok: boolean;
+  registeredAccelerator: string;
+  error?: string;
+} {
+  globalShortcut.unregisterAll();
+  const trimmed = accelerator.trim();
+  if (!trimmed) {
+    shortcutRegistered = false;
+    shortcutError = null;
+    return { ok: true, registeredAccelerator: '' };
+  }
+
+  try {
+    const ok = globalShortcut.register(trimmed, () => {
+      toggleMainWindow();
+    });
+    shortcutRegistered = ok;
+    shortcutError = ok
+      ? null
+      : `快捷键 ${trimmed} 注册失败，可能与其他应用冲突`;
+    return {
+      ok,
+      registeredAccelerator: ok ? trimmed : '',
+      ...(shortcutError ? { error: shortcutError } : {}),
+    };
+  } catch (err) {
+    shortcutRegistered = false;
+    shortcutError =
+      err instanceof Error ? err.message : `快捷键 ${trimmed} 格式无效`;
+    return {
+      ok: false,
+      registeredAccelerator: '',
+      error: shortcutError,
+    };
+  }
+}
+
+function syncNativeIndicators(): void {
+  if (process.platform === 'darwin') {
+    app.setBadgeCount(computeDockBadgeCount(latestStatus));
+  }
+  trayController?.updateStatus(getTrayStatusState());
+}
+
 function createMainWindow(): void {
+  windowFinishedLoading = false;
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -204,6 +337,15 @@ function createMainWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    windowFinishedLoading = true;
+    if (pendingNavigation && mainWindow) {
+      const target = pendingNavigation;
+      pendingNavigation = null;
+      mainWindow.webContents.send('weagent:navigateToChat', target);
+    }
   });
 
   const devUrl = process.env.WEAGENT_DEV_URL;
@@ -223,7 +365,17 @@ function createMainWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    windowFinishedLoading = false;
   });
+}
+
+function isWindowFocused(): boolean {
+  return Boolean(
+    mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible() &&
+      mainWindow.isFocused(),
+  );
 }
 
 function registerIpcHandlers(): void {
@@ -251,6 +403,102 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.handle(
+    'weagent:syncDesktopStatus',
+    async (_event, status: DesktopStatusPayload) => {
+      latestStatus = {
+        unreadCount: Math.max(0, Number(status?.unreadCount) || 0),
+        pendingApprovalCount: Math.max(
+          0,
+          Number(status?.pendingApprovalCount) || 0,
+        ),
+        pendingApprovalChatId: status?.pendingApprovalChatId || null,
+        runningCount: Math.max(0, Number(status?.runningCount) || 0),
+        daemonConnected: Boolean(status?.daemonConnected),
+      };
+      syncNativeIndicators();
+    },
+  );
+
+  ipcMain.handle(
+    'weagent:notify',
+    async (_event, payload: DesktopNotificationPayload) => {
+      if (!payload) return false;
+      if (!payload.force && !preferences.notificationsEnabled) {
+        return false;
+      }
+      const focused = isWindowFocused();
+      const isUrgentApproval =
+        payload.kind === 'approval' || payload.kind === 'handoff_approval';
+      if (
+        !payload.force &&
+        preferences.notifyOnlyWhenUnfocused &&
+        focused &&
+        !isUrgentApproval
+      ) {
+        return false;
+      }
+
+      const shown = showDesktopNotification(payload, {
+        soundEnabled: preferences.notificationSound,
+        onClick: () => {
+          if (payload.chatId) {
+            navigateToChat(payload.chatId, payload.messageId);
+          } else {
+            showAndFocusMainWindow();
+          }
+        },
+      });
+
+      if (shown && !focused && process.platform === 'darwin') {
+        app.dock?.bounce(payload.urgent ? 'critical' : 'informational');
+      }
+      return shown;
+    },
+  );
+
+  ipcMain.handle('weagent:getDesktopPreferences', async () =>
+    getPreferencesResponse(),
+  );
+
+  ipcMain.handle(
+    'weagent:updateDesktopPreferences',
+    async (_event, patch: Partial<DesktopPreferences>) => {
+      const prevShortcut = preferences.globalShortcut;
+      preferences = saveDesktopPreferences(patch || {});
+      if (
+        patch &&
+        patch.globalShortcut !== undefined &&
+        preferences.globalShortcut !== prevShortcut
+      ) {
+        applyGlobalShortcut(preferences.globalShortcut);
+      }
+      syncNativeIndicators();
+      const nextResp = getPreferencesResponse();
+      mainWindow?.webContents.send('weagent:preferencesChanged', nextResp);
+      return nextResp;
+    },
+  );
+
+  ipcMain.handle('weagent:sendTestNotification', async () =>
+    showDesktopNotification(
+      {
+        kind: 'info',
+        title: 'WeAgent 桌面通知测试',
+        body: '点击此通知可立即拉起并聚焦 WeAgent 主窗口。',
+        force: true,
+      },
+      {
+        soundEnabled: preferences.notificationSound,
+        onClick: () => showAndFocusMainWindow(),
+      },
+    ),
+  );
+
+  ipcMain.handle('weagent:focusWindow', async () => {
+    showAndFocusMainWindow();
+  });
+
   ipcMain.handle('weagent:restartDaemon', async () => restartDaemon());
 
   ipcMain.handle('weagent:openDaemonLog', async () => {
@@ -263,33 +511,55 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(async () => {
+  preferences = loadDesktopPreferences();
+  applyGlobalShortcut(preferences.globalShortcut);
   registerIpcHandlers();
   await ensureDaemonRunning();
   createMainWindow();
-  tray = createAppTray(() => mainWindow, {
-    onQuit: () => {
-      isQuitting = true;
-      app.quit();
+  trayController = createAppTray(
+    () => mainWindow,
+    {
+      onToggleWindow: () => toggleMainWindow(),
+      onOpenPendingApproval: (chatId) => {
+        if (chatId) {
+          navigateToChat(chatId);
+        } else {
+          showAndFocusMainWindow();
+        }
+      },
+      onToggleNotifications: (enabled) => {
+        preferences = saveDesktopPreferences({ notificationsEnabled: enabled });
+        syncNativeIndicators();
+        mainWindow?.webContents.send(
+          'weagent:preferencesChanged',
+          getPreferencesResponse(),
+        );
+      },
+      onQuit: () => {
+        isQuitting = true;
+        app.quit();
+      },
+      onRestartDaemon: () => {
+        void restartDaemon();
+      },
+      onOpenDaemonLog: () => {
+        const logPath = getDaemonLogPath();
+        if (!fs.existsSync(logPath)) {
+          fs.writeFileSync(logPath, '');
+        }
+        void shell.openPath(logPath);
+      },
     },
-    onRestartDaemon: () => {
-      void restartDaemon();
-    },
-    onOpenDaemonLog: () => {
-      const logPath = getDaemonLogPath();
-      if (!fs.existsSync(logPath)) {
-        fs.writeFileSync(logPath, '');
-      }
-      void shell.openPath(logPath);
-    },
-  });
+    getTrayStatusState(),
+  );
 
   app.on('activate', () => {
-    if (mainWindow) {
-      mainWindow.show();
-    } else {
-      createMainWindow();
-    }
+    showAndFocusMainWindow();
   });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
 });
 
 app.on('before-quit', () => {
@@ -301,7 +571,8 @@ app.on('before-quit', () => {
   if (managedDaemonProc && !managedDaemonProc.killed) {
     managedDaemonProc.kill('SIGTERM');
   }
-  tray?.destroy();
+  trayController?.destroy();
+  trayController = null;
 });
 
 app.on('window-all-closed', () => {

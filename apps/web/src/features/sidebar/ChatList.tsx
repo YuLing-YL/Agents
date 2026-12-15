@@ -19,6 +19,7 @@ export function ChatList() {
     activeChatId,
     selectChat,
     runningRunsByChat,
+    pendingApprovalsByChat,
     refreshChats,
     setDiscoveryModalOpen,
     pushToast,
@@ -155,6 +156,9 @@ export function ChatList() {
           filtered.map((chat) => {
             const active = chat.id === activeChatId;
             const runningCount = (runningRunsByChat[chat.id] || []).length;
+            const pendingApprovalCount = (
+              pendingApprovalsByChat[chat.id] || []
+            ).length;
             const firstMember = chat.members[0]?.profile;
 
             return (
@@ -195,10 +199,20 @@ export function ChatList() {
                     </div>
                   )}
 
-                  {chat.unreadCount > 0 && !active && (
-                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#fa5151] px-1 text-[10px] font-semibold text-white">
-                      {chat.unreadCount > 99 ? '99+' : chat.unreadCount}
+                  {pendingApprovalCount > 0 ? (
+                    <span
+                      className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-white animate-pulse"
+                      title={`${pendingApprovalCount} 项待审批`}
+                    >
+                      !
                     </span>
+                  ) : (
+                    chat.unreadCount > 0 &&
+                    !active && (
+                      <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#fa5151] px-1 text-[10px] font-semibold text-white">
+                        {chat.unreadCount > 99 ? '99+' : chat.unreadCount}
+                      </span>
+                    )
                   )}
 
                   {runningCount > 0 && (
@@ -212,9 +226,16 @@ export function ChatList() {
                 {/* Title & Preview */}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-[13px] font-medium">
-                      {chat.title}
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="truncate text-[13px] font-medium">
+                        {chat.title}
+                      </span>
+                      {pendingApprovalCount > 0 && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-600">
+                          待审批 {pendingApprovalCount}
+                        </span>
+                      )}
+                    </div>
                     <span
                       className="shrink-0 text-[10px]"
                       style={{ color: 'var(--text-muted)' }}

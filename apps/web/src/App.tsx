@@ -19,6 +19,9 @@ export function App() {
     bootstrap,
     handleWsEvent,
     setDaemonConnected,
+    loadDesktopPreferences,
+    markActiveChatReadIfFocused,
+    navigateToChatMessage,
   } = useAppStore();
   const [restarting, setRestarting] = useState(false);
 
@@ -42,6 +45,36 @@ export function App() {
     );
     return disconnect;
   }, [handleWsEvent, setDaemonConnected]);
+
+  useEffect(() => {
+    void loadDesktopPreferences();
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState !== 'hidden') {
+        void markActiveChatReadIfFocused();
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    const unsubNav = window.weagentDesktop?.onNavigateToChat?.((target) => {
+      void navigateToChatMessage(target.chatId, target.messageId);
+    });
+    const unsubPrefs = window.weagentDesktop?.onPreferencesChanged?.((state) => {
+      useAppStore.setState({
+        desktopPrefs: state.preferences,
+        desktopShortcutRegistered: state.shortcutRegistered,
+        desktopShortcutError: state.shortcutError,
+      });
+    });
+
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+      unsubNav?.();
+      unsubPrefs?.();
+    };
+  }, [loadDesktopPreferences, markActiveChatReadIfFocused, navigateToChatMessage]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden">

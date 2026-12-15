@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import {
+  Bell,
+  BellOff,
   FolderKanban,
   KeyRound,
   MessageSquare,
@@ -12,6 +14,7 @@ import {
 import { api } from '../../lib/api';
 import { useAppStore, type NavTab } from '../../stores/useAppStore';
 import { AuthStatusPopover } from './AuthStatusPopover';
+import { DesktopSettingsPopover } from './DesktopSettingsPopover';
 
 export function NavRail() {
   const {
@@ -24,9 +27,12 @@ export function NavRail() {
     runningRunsByChat,
     cliAuthStatuses,
     cliAuthChecking,
+    desktopPrefs,
+    desktopShortcutError,
     pushToast,
   } = useAppStore();
   const [authPopoverOpen, setAuthPopoverOpen] = useState(false);
+  const [desktopPopoverOpen, setDesktopPopoverOpen] = useState(false);
 
   const installedAuthItems = cliAuthStatuses.filter((i) => i.installed);
   const authIssueCount = installedAuthItems.filter(
@@ -139,7 +145,35 @@ export function NavRail() {
 
         <button
           type="button"
-          onClick={() => setAuthPopoverOpen((v) => !v)}
+          onClick={() => {
+            setAuthPopoverOpen(false);
+            setDesktopPopoverOpen((v) => !v);
+          }}
+          className="relative flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-white/10 hover:text-white cursor-pointer"
+          title={
+            desktopShortcutError
+              ? `桌面提醒与快捷键（快捷键注册异常：${desktopShortcutError}）`
+              : desktopPrefs.notificationsEnabled
+                ? '桌面提醒与快捷键（点击配置）'
+                : '桌面系统通知已静音（点击开启）'
+          }
+        >
+          {desktopPrefs.notificationsEnabled ? (
+            <Bell className="h-4 w-4" />
+          ) : (
+            <BellOff className="h-4 w-4 text-amber-400" />
+          )}
+          {(desktopShortcutError || !desktopPrefs.notificationsEnabled) && (
+            <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-amber-500" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setDesktopPopoverOpen(false);
+            setAuthPopoverOpen((v) => !v);
+          }}
           className="relative flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-white/10 hover:text-white cursor-pointer"
           title={
             cliAuthChecking
@@ -192,6 +226,10 @@ export function NavRail() {
       <AuthStatusPopover
         open={authPopoverOpen}
         onClose={() => setAuthPopoverOpen(false)}
+      />
+      <DesktopSettingsPopover
+        open={desktopPopoverOpen}
+        onClose={() => setDesktopPopoverOpen(false)}
       />
     </aside>
   );

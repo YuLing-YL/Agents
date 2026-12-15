@@ -24,6 +24,7 @@ export function ChatView() {
     runningRunsByChat,
     rightPanelOpen,
     setRightPanelOpen,
+    highlightedMessageId,
     refreshChats,
     refreshProjects,
     loadProjectContext,
@@ -52,10 +53,20 @@ export function ChatView() {
   const [resettingContext, setResettingContext] = useState(false);
   const [dirInput, setDirInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (highlightedMessageId) {
+      const target = messagesContainerRef.current?.querySelector(
+        `[data-message-id="${highlightedMessageId}"]`,
+      );
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+    }
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chat?.id, messages.length]);
+  }, [chat?.id, messages.length, highlightedMessageId]);
 
   if (!chat) {
     return (
@@ -300,15 +311,27 @@ export function ChatView() {
       </header>
 
       {/* Messages Scroll Area */}
-      <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-5 py-3">
+      <div
+        ref={messagesContainerRef}
+        className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-5 py-3"
+      >
         {messages.map((msg) => (
-          <MessageBubble
+          <div
             key={msg.id}
-            message={msg}
-            members={chat.members}
-            projectId={chat.projectId}
-            onForward={(m) => setForwardingMsg(m)}
-          />
+            data-message-id={msg.id}
+            className={
+              highlightedMessageId === msg.id
+                ? 'rounded-xl ring-2 ring-[#07c160]/70 bg-[#07c160]/5 px-1 transition-all duration-300'
+                : ''
+            }
+          >
+            <MessageBubble
+              message={msg}
+              members={chat.members}
+              projectId={chat.projectId}
+              onForward={(m) => setForwardingMsg(m)}
+            />
+          </div>
         ))}
         <div ref={bottomRef} />
       </div>
