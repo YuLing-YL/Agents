@@ -223,10 +223,13 @@ export const api = {
 
   // Approvals
   resolveApproval: (approvalId: string, decision: ResolveApprovalRequest['decision']) =>
-    request<{ ok: boolean }>(`/api/approvals/${approvalId}/resolve`, {
-      method: 'POST',
-      body: JSON.stringify({ decision }),
-    }),
+    request<{ ok: boolean; staleCleared?: boolean }>(
+      `/api/approvals/${approvalId}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      },
+    ),
 
   // Handoffs
   resolveHandoff: (handoffId: string, data: ResolveHandoffRequest) =>

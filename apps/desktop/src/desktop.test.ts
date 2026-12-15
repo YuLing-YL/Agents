@@ -10,6 +10,7 @@ import {
 } from './native-helpers.js';
 import {
   DEFAULT_DESKTOP_PREFERENCES,
+  detectReservedShortcutConflict,
   loadDesktopPreferences,
   normalizeAccelerator,
   saveDesktopPreferences,
@@ -61,6 +62,27 @@ describe('@weagent/desktop settings & native helpers', () => {
     // Corrupted JSON safely falls back to defaults
     fs.writeFileSync(path.join(dir, 'desktop-settings.json'), '{broken json', 'utf8');
     expect(loadDesktopPreferences(dir)).toEqual(DEFAULT_DESKTOP_PREFERENCES);
+  });
+
+  it('detects macOS reserved system shortcuts such as Cmd+Shift+5 screenshot', () => {
+    expect(
+      detectReservedShortcutConflict('CommandOrControl+Shift+5', 'darwin'),
+    ).toContain('截图');
+    expect(
+      detectReservedShortcutConflict('CommandOrControl+Space', 'darwin'),
+    ).toContain('Spotlight');
+    expect(
+      detectReservedShortcutConflict('Control+Space', 'darwin'),
+    ).toContain('输入法');
+    expect(detectReservedShortcutConflict('Shift+A', 'darwin')).toContain(
+      '修饰键',
+    );
+    expect(
+      detectReservedShortcutConflict('CommandOrControl+Shift+Space', 'darwin'),
+    ).toBeNull();
+    expect(
+      detectReservedShortcutConflict('CommandOrControl+Alt+W', 'darwin'),
+    ).toBeNull();
   });
 
   it('computes Dock badge, tray title, and tooltip accurately', () => {

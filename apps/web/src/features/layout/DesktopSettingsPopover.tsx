@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Bell, BellOff, Keyboard, Send, Volume2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  Keyboard,
+  Send,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  formatAcceleratorForDisplay,
+  keyboardEventToAccelerator,
+} from '../../lib/shortcut-recorder';
 import { useAppStore } from '../../stores/useAppStore';
 
 interface DesktopSettingsPopoverProps {
@@ -11,7 +23,7 @@ const SHORTCUT_PRESETS = [
   { label: 'Cmd+Shift+Space（推荐）', value: 'CommandOrControl+Shift+Space' },
   { label: 'Cmd+Option+W', value: 'CommandOrControl+Alt+W' },
   { label: 'Cmd+Shift+A', value: 'CommandOrControl+Shift+A' },
-  { label: '禁用全局快捷键', value: '' },
+  { label: '禁用', value: '' },
 ];
 
 export function DesktopSettingsPopover({
@@ -27,9 +39,8 @@ export function DesktopSettingsPopover({
   } = useAppStore();
 
   const isElectron = Boolean(window.weagentDesktop?.isElectron);
-  const [customShortcut, setCustomShortcut] = useState(
-    desktopPrefs.globalShortcut,
-  );
+  const [recording, setRecording] = useState(false);
+  const [recorderHint, setRecorderHint] = useState<string | null>(null);
   const [browserPermission, setBrowserPermission] = useState<
     NotificationPermission | 'unsupported'
   >(
@@ -39,28 +50,74 @@ export function DesktopSettingsPopover({
   );
 
   useEffect(() => {
-    setCustomShortcut(desktopPrefs.globalShortcut);
-  }, [desktopPrefs.globalShortcut]);
-
-  useEffect(() => {
-    if (open && typeof Notification !== 'undefined') {
+    if (!open) {
+      setRecording(false);
+      setRecorderHint(null);
+    } else if (typeof Notification !== 'undefined') {
       setBrowserPermission(Notification.permission);
     }
   }, [open]);
 
-  if (!open) return null;
-
   const handleApplyShortcut = async (value: string) => {
+    setRecorderHint(null);
     await updateDesktopPreferences({ globalShortcut: value });
     const state = useAppStore.getState();
     if (!value.trim()) {
       pushToast('已禁用全局呼出快捷键', 'info');
-    } else if (state.desktopShortcutRegistered) {
-      pushToast(`全局快捷键已生效：${state.desktopPrefs.globalShortcut}`, 'success');
     } else if (state.desktopShortcutError) {
       pushToast(state.desktopShortcutError, 'error');
+    } else if (state.desktopShortcutRegistered) {
+      pushToast(
+        `全局快捷键已生效：${formatAcceleratorForDisplay(state.desktopPrefs.globalShortcut)}`,
+        'success',
+      );
     }
   };
+
+  useEffect(() => {
+    if (!recording) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.key === 'Escape') {
+        setRecording(false);
+        setRecorderHint(null);
+        return;
+      }
+
+      if (
+        (e.key === 'Backspace' || e.key === 'Delete') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        setRecording(false);
+        void handleApplyShortcut('');
+        return;
+      }
+
+      const parsed = keyboardEventToAccelerator(e);
+      if (parsed.isModifierOnly) return;
+
+      if (!parsed.accelerator) {
+        setRecorderHint(parsed.error || '按键组合无效，请重试');
+        return;
+      }
+
+      setRecording(false);
+      void handleApplyShortcut(parsed.accelerator);
+    };
+
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+    };
+  }, [recording]);
+
+  if (!open) return null;
 
   const handleRequestWebPermission = async () => {
     if (typeof Notification === 'undefined') return;
@@ -140,6 +197,8 @@ export function DesktopSettingsPopover({
     </label>
   );
 
+  const hasConflict = Boolean(desktopShortcutError || recorderHint);
+
   return (
     <div
       className="fixed bottom-4 left-20 z-50 flex max-h-[80vh] w-96 flex-col rounded-2xl border shadow-2xl overflow-hidden"
@@ -184,7 +243,9 @@ export function DesktopSettingsPopover({
           label="启用主动系统通知"
           desc="待审批到达或任务完成时弹出系统通知，点击直达对应会话"
           checked={desktopPrefs.notificationsEnabled}
-          onChange={(v) => void updateDesktopPreferences({ notificationsEnabled: v })}
+          onChange={(v) =>
+            void updateDesktopPreferences({ notificationsEnabled: v })
+          }
         />
 
         <div className="space-y-1.5">
@@ -193,7 +254,9 @@ export function DesktopSettingsPopover({
             desc="在后台或浏览其他对话时立即提醒并弹跳 Dock"
             checked={desktopPrefs.notifyOnApproval}
             disabled={!desktopPrefs.notificationsEnabled}
-            onChange={(v) => void updateDesktopPreferences({ notifyOnApproval: v })}
+            onChange={(v) =>
+              void updateDesktopPreferences({ notifyOnApproval: v })
+            }
           />
           <ToggleRow
             label="任务完成提醒"
@@ -208,7 +271,9 @@ export function DesktopSettingsPopover({
             label="任务异常 / 出错提醒"
             checked={desktopPrefs.notifyOnTaskError}
             disabled={!desktopPrefs.notificationsEnabled}
-            onChange={(v) => void updateDesktopPreferences({ notifyOnTaskError: v })}
+            onChange={(v) =>
+              void updateDesktopPreferences({ notifyOnTaskError: v })
+            }
           />
           <ToggleRow
             label="仅窗口在后台时提醒（完成/出错）"
@@ -233,10 +298,10 @@ export function DesktopSettingsPopover({
 
         {isElectron ? (
           <div
-            className="rounded-xl border p-3 text-xs space-y-2"
+            className="rounded-xl border p-3 text-xs space-y-2.5"
             style={{
               background: 'var(--bg-sidebar)',
-              borderColor: 'var(--border-color)',
+              borderColor: hasConflict ? '#fa5151' : 'var(--border-color)',
             }}
           >
             <div className="flex items-center justify-between gap-2">
@@ -245,27 +310,72 @@ export function DesktopSettingsPopover({
                 全局呼出 / 隐藏快捷键
               </span>
               <span
-                className="rounded px-1.5 py-0.5 text-[10px]"
+                className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                 style={{
-                  background: !desktopPrefs.globalShortcut
-                    ? 'rgba(120, 120, 120, 0.12)'
-                    : desktopShortcutRegistered
-                      ? 'rgba(7, 193, 96, 0.12)'
-                      : 'rgba(250, 81, 81, 0.12)',
-                  color: !desktopPrefs.globalShortcut
-                    ? 'var(--text-muted)'
-                    : desktopShortcutRegistered
-                      ? '#07c160'
-                      : '#fa5151',
+                  background: hasConflict
+                    ? 'rgba(250, 81, 81, 0.14)'
+                    : !desktopPrefs.globalShortcut
+                      ? 'rgba(120, 120, 120, 0.12)'
+                      : desktopShortcutRegistered
+                        ? 'rgba(7, 193, 96, 0.12)'
+                        : 'rgba(250, 81, 81, 0.14)',
+                  color: hasConflict
+                    ? '#fa5151'
+                    : !desktopPrefs.globalShortcut
+                      ? 'var(--text-muted)'
+                      : desktopShortcutRegistered
+                        ? '#07c160'
+                        : '#fa5151',
                 }}
               >
-                {!desktopPrefs.globalShortcut
-                  ? '已禁用'
-                  : desktopShortcutRegistered
-                    ? '已注册'
-                    : '冲突/失败'}
+                {hasConflict
+                  ? '冲突/未保存'
+                  : !desktopPrefs.globalShortcut
+                    ? '已禁用'
+                    : desktopShortcutRegistered
+                      ? '已注册'
+                      : '注册失败'}
               </span>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setRecorderHint(null);
+                setRecording((v) => !v);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left transition-all cursor-pointer ${
+                recording
+                  ? 'ring-2 ring-[#07c160] animate-pulse'
+                  : 'hover:bg-black/5'
+              }`}
+              style={{
+                background: 'var(--bg-panel)',
+                borderColor: recording
+                  ? 'var(--accent-green)'
+                  : hasConflict
+                    ? '#fa5151'
+                    : 'var(--border-color)',
+              }}
+            >
+              {recording ? (
+                <span className="font-medium text-[#07c160]">
+                  请直接按下键盘组合键…（Esc 取消 · Backspace 禁用）
+                </span>
+              ) : (
+                <>
+                  <kbd className="rounded bg-black/5 px-2 py-0.5 font-mono text-[11px] font-semibold">
+                    {formatAcceleratorForDisplay(desktopPrefs.globalShortcut)}
+                  </kbd>
+                  <span
+                    className="text-[11px] font-medium"
+                    style={{ color: 'var(--accent-green)' }}
+                  >
+                    点击修改快捷键
+                  </span>
+                </>
+              )}
+            </button>
 
             <div className="flex flex-wrap gap-1.5">
               {SHORTCUT_PRESETS.map((preset) => {
@@ -274,7 +384,10 @@ export function DesktopSettingsPopover({
                   <button
                     key={preset.label}
                     type="button"
-                    onClick={() => void handleApplyShortcut(preset.value)}
+                    onClick={() => {
+                      setRecording(false);
+                      void handleApplyShortcut(preset.value);
+                    }}
                     className="rounded-md border px-2 py-1 text-[10px] cursor-pointer transition-colors"
                     style={{
                       borderColor: active
@@ -292,30 +405,20 @@ export function DesktopSettingsPopover({
               })}
             </div>
 
-            <div className="flex gap-1.5">
-              <input
-                value={customShortcut}
-                onChange={(e) => setCustomShortcut(e.target.value)}
-                placeholder="例如 CommandOrControl+Shift+Space"
-                className="flex-1 rounded-md border px-2 py-1 text-[11px] outline-none"
-                style={{
-                  background: 'var(--bg-input)',
-                  borderColor: 'var(--border-color)',
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => void handleApplyShortcut(customShortcut)}
-                className="rounded-md px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
-                style={{ background: 'var(--accent-green)' }}
-              >
-                应用
-              </button>
-            </div>
-
-            {desktopShortcutError && (
-              <div className="text-[10px] text-red-500">
-                {desktopShortcutError}
+            {(desktopShortcutError || recorderHint) && (
+              <div className="flex items-start gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-2 text-[11px] text-red-500">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-medium">
+                    {recorderHint || desktopShortcutError}
+                  </div>
+                  {desktopPrefs.globalShortcut && (
+                    <div className="text-[10px] opacity-85">
+                      当前仍保留原快捷键：
+                      {formatAcceleratorForDisplay(desktopPrefs.globalShortcut)}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

@@ -22,6 +22,7 @@ export function App() {
     loadDesktopPreferences,
     markActiveChatReadIfFocused,
     navigateToChatMessage,
+    reconcileExpiredApprovals,
   } = useAppStore();
   const [restarting, setRestarting] = useState(false);
 
@@ -68,13 +69,23 @@ export function App() {
       });
     });
 
+    const expiryTimer = window.setInterval(() => {
+      reconcileExpiredApprovals();
+    }, 10_000);
+
     return () => {
       window.removeEventListener('focus', handleFocusOrVisible);
       document.removeEventListener('visibilitychange', handleFocusOrVisible);
+      window.clearInterval(expiryTimer);
       unsubNav?.();
       unsubPrefs?.();
     };
-  }, [loadDesktopPreferences, markActiveChatReadIfFocused, navigateToChatMessage]);
+  }, [
+    loadDesktopPreferences,
+    markActiveChatReadIfFocused,
+    navigateToChatMessage,
+    reconcileExpiredApprovals,
+  ]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden">

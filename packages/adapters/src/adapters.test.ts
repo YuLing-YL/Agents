@@ -595,7 +595,7 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
     );
 
     const emitted: Array<{ type: string; externalSessionId?: string; delta?: string }> = [];
-    const adapter = new WorkBuddyCliAdapter();
+    const adapter = new WorkBuddyCliAdapter({ protocol: 'stream_json' });
     const res = await adapter.runTurn({
       runId: 'run_wb_retry_1',
       chatId: 'chat_1',
@@ -921,6 +921,7 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
 
     let restartCalls = 0;
     const adapter = new DoubaoCliAdapter({
+      protocol: 'stream_json',
       firstEventTimeoutMs: 800,
       restartService: async () => {
         restartCalls += 1;
@@ -988,6 +989,7 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
 
     let restartCalls = 0;
     const adapter = new DoubaoCliAdapter({
+      protocol: 'stream_json',
       firstEventTimeoutMs: 150,
       restartService: async () => {
         restartCalls += 1;
@@ -1055,7 +1057,10 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
       { mode: 0o755 },
     );
 
-    const adapter = new DoubaoCliAdapter({ firstEventTimeoutMs: 5000 });
+    const adapter = new DoubaoCliAdapter({
+      protocol: 'stream_json',
+      firstEventTimeoutMs: 5000,
+    });
     const res = await adapter.runTurn({
       runId: 'run_db_stale',
       chatId: 'chat_1',
@@ -1270,5 +1275,190 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
     expect(
       buildGeminiCliArgs({ ...baseGeminiCtx, effectiveTier: 'full_auto' }, 'hello'),
     ).toContain('yolo');
+  });
+
+  it('runs WorkBuddy & Doubao over ACP with clientInfo, stale session recovery, and bidirectional permission approval', async () => {
+    const tmpDir = makeTempDir('weagent-acp-dual-');
+    const acpServerJs = path.join(tmpDir, 'mock-acp-server.mjs');
+    const acpBin = path.join(tmpDir, 'mock-acp-bin');
+
+    fs.writeFileSync(
+      acpServerJs,
+      [
+        'import readline from "node:readline";',
+        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+        'let sawClientInfo = false;',
+        'let activeReqId = null;',
+        'let activeSessionId = "acp-sess-new-1";',
+        'function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }',
+        'rl.on("line", (line) => {',
+        '  if (!line.trim()) return;',
+        '  const msg = JSON.parse(line);',
+        '  if (msg.method === "initialize") {',
+        '    sawClientInfo = Boolean(msg.params?.clientInfo?.name);',
+        '    if (!sawClientInfo) {',
+        '      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "clientInfo required" } });',
+        '      return;',
+        '    }',
+        '    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });',
+        '    return;',
+        '  }',
+        '  if (msg.method === "session/load") {',
+        '    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32001, message: "stale session" } });',
+        '    return;',
+        '  }',
+        '  if (msg.method === "session/new") {',
+        '    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: activeSessionId } });',
+        '    return;',
+        '  }',
+        '  if (msg.method === "session/set_model" || msg.method === "session/set_mode") {',
+        '    send({ jsonrpc: "2.0", id: msg.id, result: {} });',
+        '    return;',
+        '  }',
+        '  if (msg.method === "session/prompt") {',
+        '    activeReqId = msg.id;',
+        '    const text = msg.params?.prompt?.[0]?.text || "";',
+        '    const toolKind = text.includes("high-risk") ? "execute" : "edit";',
+        '    const toolTitle = text.includes("high-risk") ? "Bash: rm -rf ./tmp-out" : "Write note.md";',
+        '    send({',
+        '      jsonrpc: "2.0",',
+        '      id: 9001,',
+        '      method: "session/request_permission",',
+        '      params: {',
+        '        sessionId: activeSessionId,',
+        '        toolCall: { toolCallId: "tc_1", kind: toolKind, title: toolTitle, rawInput: { command: toolTitle } },',
+        '        options: [',
+        '          { optionId: "allow_once", kind: "allow_once", name: "Allow" },',
+        '          { optionId: "reject_once", kind: "reject_once", name: "Reject" }',
+        '        ]',
+        '      }',
+        '    });',
+        '    return;',
+        '  }',
+        '  if (msg.id === 9001 && activeReqId !== null) {',
+        '    const chosen = msg.result?.outcome?.optionId || "cancelled";',
+        '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: activeSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "decision:" + chosen } } } });',
+        '    send({ jsonrpc: "2.0", id: activeReqId, result: { stopReason: "end_turn" } });',
+        '    activeReqId = null;',
+        '  }',
+        '});',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      acpBin,
+      `#!/bin/sh\nexec "${process.execPath}" "${acpServerJs}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const wbAdapter = new WorkBuddyCliAdapter({ protocol: 'acp' });
+    const dbAdapter = new DoubaoCliAdapter({ protocol: 'acp', firstEventTimeoutMs: 5000 });
+
+    const wbApprovals: string[] = [];
+    const wbRes = await wbAdapter.runTurn({
+      runId: 'run_wb_acp',
+      chatId: 'chat_wb',
+      messageId: 'msg_wb',
+      agentProfile: {
+        id: 'agent_wb',
+        name: 'WorkBuddy',
+        avatar: 'WB',
+        kind: 'agent',
+        providerType: 'workbuddy',
+        modelId: 'auto',
+        systemPrompt: '',
+        permissionTier: 'ask_all_writes',
+        handoffRequiresApproval: false,
+        config: { cliPath: acpBin },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_all_writes',
+      cwd: tmpDir,
+      externalSessionId: 'stale-wb-id',
+      prompt: 'write a file',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async (req) => {
+        wbApprovals.push(req.title);
+        return 'approved';
+      },
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+    expect(wbApprovals).toEqual(['Write note.md']);
+    expect(wbRes.finalText).toBe('decision:allow_once');
+    expect(wbRes.externalSessionId).toBe('acp-sess-new-1');
+
+    // Doubao ACP in read_only rejects write without prompting, and in ask_high_risk prompts on rm -rf
+    const dbReadOnlyRes = await dbAdapter.runTurn({
+      runId: 'run_db_acp_ro',
+      chatId: 'chat_db_ro',
+      messageId: 'msg_db_ro',
+      agentProfile: {
+        id: 'agent_db',
+        name: 'Doubao',
+        avatar: 'DB',
+        kind: 'agent',
+        providerType: 'doubao_cli',
+        modelId: '9',
+        systemPrompt: '',
+        permissionTier: 'read_only',
+        handoffRequiresApproval: false,
+        config: { cliPath: acpBin },
+        createdAt: 0,
+      },
+      effectiveTier: 'read_only',
+      cwd: tmpDir,
+      externalSessionId: '38460296039484162',
+      prompt: 'write a file',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async () => 'approved',
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+    expect(dbReadOnlyRes.finalText).toBe('decision:reject_once');
+
+    const dbHighRiskApprovals: string[] = [];
+    const dbHighRiskRes = await dbAdapter.runTurn({
+      runId: 'run_db_acp_hr',
+      chatId: 'chat_db_hr',
+      messageId: 'msg_db_hr',
+      agentProfile: {
+        id: 'agent_db',
+        name: 'Doubao',
+        avatar: 'DB',
+        kind: 'agent',
+        providerType: 'doubao_cli',
+        modelId: '9',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk',
+        handoffRequiresApproval: false,
+        config: { cliPath: acpBin },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk',
+      cwd: tmpDir,
+      externalSessionId: null,
+      prompt: 'run high-risk command',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async (req) => {
+        dbHighRiskApprovals.push(req.title);
+        return 'rejected';
+      },
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+    expect(dbHighRiskApprovals).toEqual(['Bash: rm -rf ./tmp-out']);
+    expect(dbHighRiskRes.finalText).toBe('decision:reject_once');
+
+    await wbAdapter.disposeAll();
+    await dbAdapter.disposeAll();
   });
 });

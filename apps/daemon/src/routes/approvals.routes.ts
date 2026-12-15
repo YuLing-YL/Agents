@@ -13,16 +13,19 @@ export async function registerApprovalRoutes(
         decision: z.enum(['approved', 'approved_for_session', 'rejected']),
       });
       const body = schema.parse(req.body);
-      const ok = await ctx.orchestrator.resolveApproval(
+      const res = await ctx.orchestrator.resolveApproval(
         req.params.approvalId,
         body.decision,
       );
-      if (!ok) {
+      if (!res.ok) {
         return reply
           .code(404)
           .send({ error: '审批请求不存在或已处理' });
       }
-      return { ok: true };
+      return {
+        ok: true,
+        ...(res.staleCleared ? { staleCleared: true } : {}),
+      };
     },
   );
 }

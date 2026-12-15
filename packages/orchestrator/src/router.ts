@@ -1131,11 +1131,29 @@ export class ChatOrchestrator {
   async resolveApproval(
     approvalId: string,
     decision: 'approved' | 'approved_for_session' | 'rejected',
-  ): Promise<boolean> {
+  ): Promise<{ ok: boolean; staleCleared?: boolean }> {
     const gateDecision: 'approved' | 'rejected' =
       decision === 'rejected' ? 'rejected' : 'approved';
     const res = this.approvalGate.resolveApproval(approvalId, gateDecision);
-    if (!res.found || !res.entry) return false;
+    if (!res.found || !res.entry) {
+      const stale = this.repos.messages.settleApprovalBlockById(
+        approvalId,
+        'aborted',
+      );
+      if (stale) {
+        this.emit({
+          type: 'approval_resolved',
+          runId: stale.runId || '',
+          chatId: stale.chatId,
+          agentProfileId: stale.agentProfileId || '',
+          messageId: stale.messageId,
+          approvalId,
+          status: 'aborted',
+        });
+        return { ok: true, staleCleared: true };
+      }
+      return { ok: false };
+    }
 
     if (decision === 'approved_for_session' && res.entry.pluginId) {
       this.sessionApprovedPlugins.add(
@@ -1164,7 +1182,7 @@ export class ChatOrchestrator {
     });
 
     this.setMemberStatus(res.entry.chatId, res.entry.agentProfileId, 'running');
-    return true;
+    return { ok: true };
   }
 
   async resolveExternalHandoff(
@@ -2214,20 +2232,36 @@ export class ChatOrchestrator {
         );
       }
 
-      if (result.aborted || controller.signal.aborted) {
+      const settlePendingCardsInTurn = () => {
+        const now = Date.now();
+        this.approvalGate.abortByRunId(runId);
+        this.externalHandoffGate.abortByRunId(runId);
         for (const b of blocks) {
           if (b.type === 'approval_card' && b.status === 'pending') {
             b.status = 'aborted';
-            b.resolvedAt = Date.now();
+            b.resolvedAt = now;
+            this.emit({
+              type: 'approval_resolved',
+              runId,
+              chatId: chat.id,
+              agentProfileId: agentProfile.id,
+              messageId: assistantMsg.id,
+              approvalId: b.approvalId,
+              status: 'aborted',
+            });
           }
           if (
             b.type === 'external_handoff_card' &&
             b.status === 'waiting_reply'
           ) {
             b.status = 'cancelled';
-            b.resolvedAt = Date.now();
+            b.resolvedAt = now;
           }
         }
+      };
+
+      if (result.aborted || controller.signal.aborted) {
+        settlePendingCardsInTurn();
         flushPersist('aborted');
         this.lastInterruptedAgentByChat.set(chat.id, agentProfile.id);
         this.pendingInterruptNoticeBySession.add(
@@ -2252,6 +2286,8 @@ export class ChatOrchestrator {
           finalText: result.finalText,
         };
       }
+
+      settlePendingCardsInTurn();
 
       // Extract auto file_list artifact if files were modified before marking message done
       const toolCalls = blocks.filter(
@@ -2307,6 +2343,32 @@ export class ChatOrchestrator {
       const authRequired = Boolean(
         (err as { authRequired?: boolean })?.authRequired,
       );
+
+      this.approvalGate.abortByRunId(runId);
+      this.externalHandoffGate.abortByRunId(runId);
+      const errNow = Date.now();
+      for (const b of blocks) {
+        if (b.type === 'approval_card' && b.status === 'pending') {
+          b.status = 'aborted';
+          b.resolvedAt = errNow;
+          this.emit({
+            type: 'approval_resolved',
+            runId,
+            chatId: chat.id,
+            agentProfileId: agentProfile.id,
+            messageId: assistantMsg.id,
+            approvalId: b.approvalId,
+            status: 'aborted',
+          });
+        }
+        if (
+          b.type === 'external_handoff_card' &&
+          b.status === 'waiting_reply'
+        ) {
+          b.status = 'cancelled';
+          b.resolvedAt = errNow;
+        }
+      }
 
       blocks.push({ type: 'text', text: `\n\n[执行出错] ${errorMsg}` });
       flushPersist('error');

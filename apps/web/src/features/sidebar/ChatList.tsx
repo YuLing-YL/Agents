@@ -20,6 +20,8 @@ export function ChatList() {
     selectChat,
     runningRunsByChat,
     pendingApprovalsByChat,
+    draftsByChat,
+    clearChatDraft,
     refreshChats,
     setDiscoveryModalOpen,
     pushToast,
@@ -52,6 +54,7 @@ export function ChatList() {
   const handleDeleteChat = async (e: React.MouseEvent, chatId: string) => {
     e.stopPropagation();
     await api.deleteChat(chatId);
+    clearChatDraft(chatId);
     await refreshChats();
     pushToast('会话已删除', 'info');
   };
@@ -159,6 +162,9 @@ export function ChatList() {
             const pendingApprovalCount = (
               pendingApprovalsByChat[chat.id] || []
             ).length;
+            const draftText = !active
+              ? (draftsByChat[chat.id]?.text || '').trim()
+              : '';
             const firstMember = chat.members[0]?.profile;
 
             return (
@@ -264,9 +270,18 @@ export function ChatList() {
                       className="truncate text-[11px]"
                       style={{ color: 'var(--text-muted)' }}
                     >
-                      {runningCount > 0
-                        ? '正在思考与生成...'
-                        : chat.lastMessagePreview || '点击开始对话'}
+                      {runningCount > 0 ? (
+                        '正在思考与生成...'
+                      ) : draftText ? (
+                        <>
+                          <span className="font-medium text-[#fa5151]">
+                            [草稿]{' '}
+                          </span>
+                          <span>{draftText}</span>
+                        </>
+                      ) : (
+                        chat.lastMessagePreview || '点击开始对话'
+                      )}
                     </span>
                   </div>
                 </div>

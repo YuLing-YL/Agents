@@ -19,7 +19,9 @@ import {
 } from './native-helpers.js';
 import { showDesktopNotification } from './notifications.js';
 import {
+  detectReservedShortcutConflict,
   loadDesktopPreferences,
+  normalizeAccelerator,
   saveDesktopPreferences,
   type DesktopPreferences,
 } from './settings.js';
@@ -60,11 +62,20 @@ function getTrayStatusState(): TrayStatusState {
   };
 }
 
-function getPreferencesResponse() {
+function getPreferencesResponse(
+  overrides?: {
+    shortcutError?: string | null;
+    rejectedShortcut?: string | null;
+  },
+) {
   return {
     preferences,
     shortcutRegistered,
-    shortcutError,
+    shortcutError:
+      overrides && overrides.shortcutError !== undefined
+        ? overrides.shortcutError
+        : shortcutError,
+    rejectedShortcut: overrides?.rejectedShortcut ?? null,
     platform: process.platform,
   };
 }
@@ -284,11 +295,22 @@ function applyGlobalShortcut(accelerator: string): {
   error?: string;
 } {
   globalShortcut.unregisterAll();
-  const trimmed = accelerator.trim();
+  const trimmed = normalizeAccelerator(accelerator);
   if (!trimmed) {
     shortcutRegistered = false;
     shortcutError = null;
     return { ok: true, registeredAccelerator: '' };
+  }
+
+  const conflict = detectReservedShortcutConflict(trimmed);
+  if (conflict) {
+    shortcutRegistered = false;
+    shortcutError = conflict;
+    return {
+      ok: false,
+      registeredAccelerator: '',
+      error: conflict,
+    };
   }
 
   try {
@@ -298,7 +320,7 @@ function applyGlobalShortcut(accelerator: string): {
     shortcutRegistered = ok;
     shortcutError = ok
       ? null
-      : `快捷键 ${trimmed} 注册失败，可能与其他应用冲突`;
+      : `快捷键 ${trimmed} 注册失败，可能已被其他应用占用`;
     return {
       ok,
       registeredAccelerator: ok ? trimmed : '',
@@ -465,14 +487,39 @@ function registerIpcHandlers(): void {
     'weagent:updateDesktopPreferences',
     async (_event, patch: Partial<DesktopPreferences>) => {
       const prevShortcut = preferences.globalShortcut;
-      preferences = saveDesktopPreferences(patch || {});
-      if (
-        patch &&
-        patch.globalShortcut !== undefined &&
-        preferences.globalShortcut !== prevShortcut
-      ) {
-        applyGlobalShortcut(preferences.globalShortcut);
+      const safePatch: Partial<DesktopPreferences> = { ...(patch || {}) };
+
+      if (safePatch.globalShortcut !== undefined) {
+        const normalized = normalizeAccelerator(safePatch.globalShortcut);
+        if (normalized !== prevShortcut) {
+          if (normalized) {
+            const conflict = detectReservedShortcutConflict(normalized);
+            if (conflict) {
+              return getPreferencesResponse({
+                shortcutError: conflict,
+                rejectedShortcut: normalized,
+              });
+            }
+            const regRes = applyGlobalShortcut(normalized);
+            if (!regRes.ok) {
+              // Restore previous working shortcut without overwriting persisted preferences
+              if (prevShortcut) {
+                applyGlobalShortcut(prevShortcut);
+              }
+              return getPreferencesResponse({
+                shortcutError:
+                  regRes.error || `快捷键 ${normalized} 已被其他应用占用`,
+                rejectedShortcut: normalized,
+              });
+            }
+          } else {
+            applyGlobalShortcut('');
+          }
+        }
+        safePatch.globalShortcut = normalized;
       }
+
+      preferences = saveDesktopPreferences(safePatch);
       syncNativeIndicators();
       const nextResp = getPreferencesResponse();
       mainWindow?.webContents.send('weagent:preferencesChanged', nextResp);

@@ -144,4 +144,93 @@ export class MessagesRepository {
     }
     return count;
   }
+
+  abortStalePendingApprovals(now = Date.now()): number {
+    const allRows = this.handle.db.select().from(messages).all();
+    let cleared = 0;
+
+    for (const row of allRows) {
+      if (
+        !row.blocksJson.includes('"approval_card"') &&
+        !row.blocksJson.includes('"external_handoff_card"')
+      ) {
+        continue;
+      }
+
+      const blocks = safeParseBlocks(row.blocksJson);
+      let changed = false;
+
+      const nextBlocks = blocks.map((b) => {
+        if (b.type === 'approval_card' && b.status === 'pending') {
+          const expired =
+            typeof b.expiresAt === 'number' && b.expiresAt <= now;
+          if (row.status !== 'streaming' || expired) {
+            changed = true;
+            cleared++;
+            return { ...b, status: 'aborted' as const, resolvedAt: now };
+          }
+        }
+        if (
+          b.type === 'external_handoff_card' &&
+          b.status === 'waiting_reply' &&
+          row.status !== 'streaming'
+        ) {
+          changed = true;
+          cleared++;
+          return { ...b, status: 'cancelled' as const, resolvedAt: now };
+        }
+        return b;
+      });
+
+      if (changed) {
+        this.handle.db
+          .update(messages)
+          .set({ blocksJson: JSON.stringify(nextBlocks) })
+          .where(eq(messages.id, row.id))
+          .run();
+      }
+    }
+    return cleared;
+  }
+
+  settleApprovalBlockById(
+    approvalId: string,
+    status: 'aborted' | 'rejected' | 'approved' = 'aborted',
+    now = Date.now(),
+  ): {
+    chatId: string;
+    messageId: string;
+    agentProfileId: string | null;
+    runId: string | null;
+  } | null {
+    const allRows = this.handle.db.select().from(messages).all();
+    for (const row of allRows) {
+      if (!row.blocksJson.includes(approvalId)) continue;
+      const blocks = safeParseBlocks(row.blocksJson);
+      let found = false;
+      const nextBlocks = blocks.map((b) => {
+        if (b.type === 'approval_card' && b.approvalId === approvalId) {
+          found = true;
+          if (b.status === 'pending') {
+            return { ...b, status, resolvedAt: now };
+          }
+        }
+        return b;
+      });
+      if (found) {
+        this.handle.db
+          .update(messages)
+          .set({ blocksJson: JSON.stringify(nextBlocks) })
+          .where(eq(messages.id, row.id))
+          .run();
+        return {
+          chatId: row.chatId,
+          messageId: row.id,
+          agentProfileId: row.senderAgentId,
+          runId: row.runId,
+        };
+      }
+    }
+    return null;
+  }
 }

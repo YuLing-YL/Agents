@@ -44,10 +44,69 @@ export function normalizeAccelerator(input: string): string {
       if (lower === 'opt' || lower === 'option' || lower === 'alt') return 'Alt';
       if (lower === 'shift') return 'Shift';
       if (lower === 'space') return 'Space';
+      if (lower === 'esc' || lower === 'escape') return 'Escape';
+      if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(part)) return part.toUpperCase();
       if (part.length === 1) return part.toUpperCase();
       return part[0].toUpperCase() + part.slice(1);
     })
     .join('+');
+}
+
+const MODIFIER_TOKENS = new Set([
+  'CommandOrControl',
+  'Control',
+  'Alt',
+  'Shift',
+  'Super',
+]);
+
+const MAC_RESERVED_SHORTCUTS: Record<string, string> = {
+  'CommandOrControl+Shift+3': '与 macOS 系统全屏截图快捷键（Cmd+Shift+3）冲突',
+  'CommandOrControl+Shift+4': '与 macOS 系统区域截图快捷键（Cmd+Shift+4）冲突',
+  'CommandOrControl+Shift+5': '与 macOS 系统截图与录屏工具（Cmd+Shift+5）冲突',
+  'CommandOrControl+Shift+6': '与 macOS 系统触控栏截图快捷键（Cmd+Shift+6）冲突',
+  'CommandOrControl+Space': '与 macOS 聚焦搜索（Spotlight）快捷键冲突',
+  'Control+Space': '与 macOS 输入法切换快捷键冲突',
+  'CommandOrControl+Tab': '与 macOS 系统应用切换快捷键冲突',
+  'CommandOrControl+Shift+Tab': '与 macOS 系统应用切换快捷键冲突',
+  'CommandOrControl+Q': '与 macOS 系统退出应用快捷键（Cmd+Q）冲突',
+  'CommandOrControl+W': '与 macOS 系统关闭窗口快捷键（Cmd+W）冲突',
+  'CommandOrControl+H': '与 macOS 系统隐藏窗口快捷键（Cmd+H）冲突',
+  'CommandOrControl+M': '与 macOS 系统最小化窗口快捷键（Cmd+M）冲突',
+  'CommandOrControl+C': '与系统复制快捷键（Cmd+C）冲突',
+  'CommandOrControl+V': '与系统粘贴快捷键（Cmd+V）冲突',
+  'CommandOrControl+X': '与系统剪切快捷键（Cmd+X）冲突',
+  'CommandOrControl+Z': '与系统撤销快捷键（Cmd+Z）冲突',
+  'CommandOrControl+A': '与系统全选快捷键（Cmd+A）冲突',
+  'CommandOrControl+Alt+Escape': '与 macOS 强制退出应用快捷键冲突',
+};
+
+export function detectReservedShortcutConflict(
+  accelerator: string,
+  platform: string = process.platform,
+): string | null {
+  const normalized = normalizeAccelerator(accelerator);
+  if (!normalized) return null;
+
+  const parts = normalized.split('+').filter(Boolean);
+  const modifiers = parts.filter((p) => MODIFIER_TOKENS.has(p));
+  const keys = parts.filter((p) => !MODIFIER_TOKENS.has(p));
+
+  if (keys.length === 0) {
+    return '快捷键缺少主键，请按下如 Cmd+Shift+Space 的组合键';
+  }
+  const hasPrimaryModifier = modifiers.some((m) => m !== 'Shift');
+  const isFunctionKey = keys.length === 1 && /^F([1-9]|1[0-9]|2[0-4])$/.test(keys[0]);
+  if (!hasPrimaryModifier && !isFunctionKey) {
+    return '全局快捷键需包含 Cmd / Ctrl / Option 修饰键（或使用 F1-F24 功能键）';
+  }
+
+  if (platform === 'darwin') {
+    const macReason = MAC_RESERVED_SHORTCUTS[normalized];
+    if (macReason) return macReason;
+  }
+
+  return null;
 }
 
 export function getDesktopDataDir(dataDir?: string): string {

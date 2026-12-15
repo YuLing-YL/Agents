@@ -11,6 +11,7 @@ import type {
   ResolvedMcpServer,
   ToolCallBlock,
 } from '@weagent/shared';
+import { AcpWorkerPool } from '../acp-client.js';
 import type {
   AdapterRunContext,
   AdapterTurnResult,
@@ -163,12 +164,12 @@ export async function listWorkBuddyModels(
   if (cachedWbModels && Date.now() - cachedWbModelsAt < 60_000) {
     return cachedWbModels;
   }
-  const cliPath = customCliPath?.trim() || DEFAULT_WORKBUDDY_CLI_MJS;
-  if (!fs.existsSync(cliPath)) {
-    return DEFAULT_WORKBUDDY_MODELS;
-  }
+  const cliPath = resolveWorkBuddyCliPath(customCliPath);
   try {
-    const isJs = cliPath.endsWith('.mjs') || cliPath.endsWith('.js');
+    const isJs =
+      cliPath.endsWith('.mjs') ||
+      cliPath.endsWith('.js') ||
+      cliPath.endsWith('.cjs');
     const cmd = isJs ? process.execPath : cliPath;
     const args = isJs ? [cliPath, '--help'] : ['--help'];
     const { stdout } = await execFileAsync(cmd, args, { timeout: 5000 });
@@ -192,6 +193,19 @@ function mapTierToWorkBuddyMode(tier: PermissionTier): string {
       return 'default';
     case 'ask_high_risk':
       return 'acceptEdits';
+    case 'full_auto':
+      return 'bypassPermissions';
+  }
+}
+
+export function mapTierToWorkBuddyAcpMode(tier: PermissionTier): string {
+  switch (tier) {
+    case 'read_only':
+      return 'plan';
+    case 'ask_all_writes':
+      return 'default';
+    case 'ask_high_risk':
+      return 'default';
     case 'full_auto':
       return 'bypassPermissions';
   }
@@ -294,11 +308,22 @@ export function buildWorkBuddyArgs(opts: BuildWorkBuddyArgsOptions): string[] {
   return args;
 }
 
+export interface WorkBuddyCliAdapterOptions {
+  protocol?: 'auto' | 'acp' | 'stream_json';
+}
+
 export class WorkBuddyCliAdapter implements AgentAdapter {
   readonly providerType = 'workbuddy' as const;
   readonly isStatefulSession = true;
 
+  private readonly acpPool = new AcpWorkerPool('WorkBuddy');
   private readonly activeControllers = new Map<string, AbortController>();
+  private readonly acpSupportCache = new Map<string, boolean>();
+  private readonly protocol: 'auto' | 'acp' | 'stream_json';
+
+  constructor(opts: WorkBuddyCliAdapterOptions = {}) {
+    this.protocol = opts.protocol ?? 'auto';
+  }
 
   private resolveCli(customPath?: string): { command: string; prefixArgs: string[] } {
     const target = resolveWorkBuddyCliPath(customPath);
@@ -308,8 +333,105 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
     return { command: target, prefixArgs: [] };
   }
 
+  private async supportsAcp(
+    command: string,
+    prefixArgs: string[],
+  ): Promise<boolean> {
+    if (this.protocol === 'acp') return true;
+    if (this.protocol === 'stream_json') return false;
+
+    const cacheKey = JSON.stringify([command, prefixArgs]);
+    const cached = this.acpSupportCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    try {
+      const { stdout } = await execFileAsync(
+        command,
+        [...prefixArgs, '--help'],
+        { timeout: 3000 },
+      );
+      const supported = /--acp\b/i.test(stdout);
+      this.acpSupportCache.set(cacheKey, supported);
+      return supported;
+    } catch {
+      this.acpSupportCache.set(cacheKey, false);
+      return false;
+    }
+  }
+
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
     const { command, prefixArgs } = this.resolveCli(ctx.agentProfile.config.cliPath);
+
+    if (await this.supportsAcp(command, prefixArgs)) {
+      return this.runTurnAcp(ctx, command, prefixArgs);
+    }
+    return this.runTurnStreamJson(ctx, command, prefixArgs);
+  }
+
+  private async runTurnAcp(
+    ctx: AdapterRunContext,
+    command: string,
+    prefixArgs: string[],
+  ): Promise<AdapterTurnResult> {
+    const sysAppend = [
+      ctx.agentProfile.systemPrompt?.trim(),
+      ctx.resolvedPlugins.skillsPromptAppend?.trim(),
+      ctx.effectiveTier === 'read_only'
+        ? '【严格只读约束】当前会话处于只读模式，禁止创建、修改、删除任何文件或执行改变状态的命令。'
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const rawModel = ctx.agentProfile.modelId?.trim();
+    const modelId = rawModel && rawModel !== 'auto' ? rawModel : undefined;
+    const effort = ctx.agentProfile.config.reasoningEffort;
+
+    const spawnArgs = [
+      '--acp',
+      '--acp-transport',
+      'stdio',
+      '--permission-mode',
+      mapTierToWorkBuddyAcpMode(ctx.effectiveTier),
+      ...(modelId ? ['--model', modelId] : []),
+      ...(effort && effort !== 'default' ? ['--effort', effort] : []),
+      ...(sysAppend ? ['--append-system-prompt', sysAppend] : []),
+    ];
+
+    return this.acpPool.runTurn(ctx, {
+      command,
+      prefixArgs,
+      spawnArgs,
+      env: buildWorkBuddyEnv(),
+      configSignature: JSON.stringify({
+        sysAppend,
+        modelId: modelId || '',
+        effort: effort || 'default',
+        tier: ctx.effectiveTier,
+      }),
+      mcpServers: ctx.resolvedPlugins.mcpServers,
+      modelId,
+      modeId: mapTierToWorkBuddyAcpMode(ctx.effectiveTier),
+      buildPromptText: () => ctx.prompt,
+      mapError: (err) => {
+        const msg = err.message;
+        if (/Authentication required|login|unauthenticated|unauthorized/i.test(msg)) {
+          const authErr = new Error(
+            `WorkBuddy CLI 尚未完成登录授权。请在终端运行 "codebuddy" 完成一次浏览器登录后重试。(${msg})`,
+          ) as Error & { authRequired?: boolean };
+          authErr.authRequired = true;
+          return authErr;
+        }
+        return err;
+      },
+    });
+  }
+
+  private async runTurnStreamJson(
+    ctx: AdapterRunContext,
+    command: string,
+    prefixArgs: string[],
+  ): Promise<AdapterTurnResult> {
     const permMode = mapTierToWorkBuddyMode(ctx.effectiveTier);
 
     const promptParts = [
@@ -501,16 +623,23 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
 
   async abort(runId: string): Promise<void> {
     this.activeControllers.get(runId)?.abort();
+    await this.acpPool.abort(runId);
+  }
+
+  async disposeSession(chatId: string, agentProfileId: string): Promise<void> {
+    await this.acpPool.disposeSession(chatId, agentProfileId);
   }
 
   async disposeAll(): Promise<void> {
     for (const c of this.activeControllers.values()) c.abort();
     this.activeControllers.clear();
+    await this.acpPool.disposeAll();
   }
 
   async healthCheck(): Promise<AdapterHealth> {
-    const models = await listWorkBuddyModels();
-    if (!fs.existsSync(DEFAULT_WORKBUDDY_CLI_MJS)) {
+    const cliPath = resolveWorkBuddyCliPath();
+    const models = await listWorkBuddyModels(cliPath);
+    if (!fs.existsSync(cliPath) && cliPath !== 'codebuddy') {
       return {
         providerType: 'workbuddy',
         available: false,
@@ -520,18 +649,20 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
       };
     }
     try {
-      const { stdout } = await execFileAsync(
-        process.execPath,
-        [DEFAULT_WORKBUDDY_CLI_MJS, '--version'],
-        { timeout: 4000 },
-      );
+      const isJs =
+        cliPath.endsWith('.mjs') ||
+        cliPath.endsWith('.js') ||
+        cliPath.endsWith('.cjs');
+      const cmd = isJs ? process.execPath : cliPath;
+      const args = isJs ? [cliPath, '--version'] : ['--version'];
+      const { stdout } = await execFileAsync(cmd, args, { timeout: 4000 });
       const version = stdout.trim();
       return {
         providerType: 'workbuddy',
         available: true,
         cliInstalled: true,
         version,
-        message: `WorkBuddy CLI v${version} 已就绪`,
+        message: `WorkBuddy CLI v${version} 已就绪 (ACP 双向审批)`,
         defaultModels: models,
       };
     } catch {

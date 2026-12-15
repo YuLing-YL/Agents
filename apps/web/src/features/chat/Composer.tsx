@@ -28,7 +28,9 @@ import {
   type ReasoningEffort,
 } from '@weagent/shared';
 import { api } from '../../lib/api';
+import { parseTextToDraftSegments, type DraftSegment } from '../../lib/chat-drafts';
 import { useAppStore, type QueuedChatMessage } from '../../stores/useAppStore';
+import { RichMentionInput, type RichMentionInputHandle } from './RichMentionInput';
 
 export function Composer({ chat }: { chat: ChatSummary }) {
   const {
@@ -42,6 +44,9 @@ export function Composer({ chat }: { chat: ChatSummary }) {
     removeQueuedMessage,
     sendQueuedMessageNow,
     abortChat,
+    draftsByChat,
+    setChatDraft,
+    clearChatDraft,
     modelsByProvider,
     loadingModelsFor,
     loadProviderModels,
@@ -63,10 +68,9 @@ export function Composer({ chat }: { chat: ChatSummary }) {
   );
   const [savingOverride, setSavingOverride] = useState(false);
 
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<RichMentionInputHandle | null>(null);
+  const segmentsRef = useRef<DraftSegment[]>([]);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const composingRef = useRef(false);
-  const lastCompositionEndAtRef = useRef(0);
 
   const quoted = quotedArtifactsByChat[chat.id] || [];
   const runningIds = runningRunsByChat[chat.id] || [];
@@ -109,11 +113,18 @@ export function Composer({ chat }: { chat: ChatSummary }) {
   const targetProfile = targetMember?.profile || null;
   const targetProvider = targetProfile?.providerType;
 
-  // Reset selected target & dispatch mode when switching chats
+  // Restore draft, selected target & dispatch mode when switching chats
   useEffect(() => {
+    const draft = draftsByChat[chat.id];
+    const nextSegments = draft?.segments || [];
+    segmentsRef.current = nextSegments;
+    setText(draft?.text || '');
+    setMentionedIds(draft?.mentionedAgentIds || []);
     setSelectedTargetId(chat.members[0]?.agentProfileId || null);
-    setDispatchMode('sequential');
+    setDispatchMode(draft?.dispatchMode || 'sequential');
+    setMentionQuery(null);
     setOpenMenu(null);
+    editorRef.current?.setSegments(nextSegments);
   }, [chat.id]);
 
   // Fetch models for current target member's provider
@@ -234,37 +245,49 @@ export function Composer({ chat }: { chat: ChatSummary }) {
         )
       : [];
 
-  const handleTextChange = (val: string) => {
-    setText(val);
-    if (chat.type === 'group') {
-      const cursor = textareaRef.current?.selectionStart ?? val.length;
-      const before = val.slice(0, cursor);
-      const match = before.match(/@([^\s@]*)$/);
-      if (match) {
-        setMentionQuery(match[1]);
-        setMentionIdx(0);
-      } else {
-        setMentionQuery(null);
-      }
+  const handleEditorChange = (payload: {
+    segments: DraftSegment[];
+    text: string;
+    mentionedAgentIds: string[];
+  }) => {
+    segmentsRef.current = payload.segments;
+    setText(payload.text);
+    setMentionedIds(payload.mentionedAgentIds);
+    if (payload.text.trim()) {
+      setChatDraft(chat.id, {
+        segments: payload.segments,
+        text: payload.text,
+        mentionedAgentIds: payload.mentionedAgentIds,
+        dispatchMode: chat.type === 'group' ? dispatchMode : undefined,
+        updatedAt: Date.now(),
+      });
+    } else {
+      clearChatDraft(chat.id);
     }
   };
 
+  const handleMentionQueryChange = (q: string | null) => {
+    if (chat.type !== 'group' || q === null) {
+      setMentionQuery(null);
+      return;
+    }
+    setMentionQuery(q);
+    setMentionIdx(0);
+  };
+
   const insertMention = (agentId: string, name: string) => {
-    const cursor = textareaRef.current?.selectionStart ?? text.length;
-    const before = text.slice(0, cursor);
-    const after = text.slice(cursor);
-    const replaced = before.replace(/@([^\s@]*)$/, `@${name} `);
-    setText(replaced + after);
-    setMentionedIds((prev) => (prev.includes(agentId) ? prev : [...prev, agentId]));
+    editorRef.current?.insertMention(agentId, name);
     setSelectedTargetId(agentId);
     setMentionQuery(null);
-    textareaRef.current?.focus();
   };
 
   const handleSend = async () => {
     const trimmed = text.trim();
     if (!trimmed) return;
 
+    const prevSegments = segmentsRef.current;
+    const prevText = text;
+    const prevMentionedIds = mentionedIds;
     const quotedIds = quoted.map((a) => a.id);
     const currentDispatchMode =
       chat.type === 'group' ? dispatchMode : undefined;
@@ -272,10 +295,13 @@ export function Composer({ chat }: { chat: ChatSummary }) {
     if (isGenerating) {
       enqueueChatMessage(chat.id, {
         content: trimmed,
-        mentionedAgentIds: mentionedIds,
+        mentionedAgentIds: prevMentionedIds,
         quotedArtifactIds: quotedIds,
         dispatchMode: currentDispatchMode,
       });
+      segmentsRef.current = [];
+      editorRef.current?.clear();
+      clearChatDraft(chat.id);
       setText('');
       setMentionQuery(null);
       setMentionedIds([]);
@@ -285,18 +311,31 @@ export function Composer({ chat }: { chat: ChatSummary }) {
 
     setSending(true);
     try {
+      segmentsRef.current = [];
+      editorRef.current?.clear();
+      clearChatDraft(chat.id);
       setText('');
       setMentionQuery(null);
       await api.sendMessage(chat.id, {
         content: trimmed,
-        mentionedAgentIds: mentionedIds,
+        mentionedAgentIds: prevMentionedIds,
         quotedArtifactIds: quotedIds,
         dispatchMode: currentDispatchMode,
       });
       setMentionedIds([]);
       clearQuotedArtifacts(chat.id);
     } catch (err) {
-      setText(trimmed);
+      segmentsRef.current = prevSegments;
+      editorRef.current?.setSegments(prevSegments);
+      setText(prevText);
+      setMentionedIds(prevMentionedIds);
+      setChatDraft(chat.id, {
+        segments: prevSegments,
+        text: prevText,
+        mentionedAgentIds: prevMentionedIds,
+        dispatchMode: currentDispatchMode,
+        updatedAt: Date.now(),
+      });
       pushToast(err instanceof Error ? err.message : '发送失败', 'error');
     } finally {
       setSending(false);
@@ -305,14 +344,33 @@ export function Composer({ chat }: { chat: ChatSummary }) {
 
   const handleEditQueuedItem = (item: QueuedChatMessage) => {
     removeQueuedMessage(chat.id, item.id);
+    const restoredSegments = parseTextToDraftSegments(
+      item.content,
+      chat.members
+        .filter((m) => m.profile?.name)
+        .map((m) => ({
+          agentId: m.agentProfileId,
+          name: m.profile!.name,
+        })),
+    );
+    segmentsRef.current = restoredSegments;
+    editorRef.current?.setSegments(restoredSegments);
     setText(item.content);
     setMentionedIds(item.mentionedAgentIds);
+    const nextMode = item.dispatchMode || dispatchMode;
     if (item.dispatchMode) {
       setDispatchMode(item.dispatchMode);
     }
+    setChatDraft(chat.id, {
+      segments: restoredSegments,
+      text: item.content,
+      mentionedAgentIds: item.mentionedAgentIds,
+      dispatchMode: chat.type === 'group' ? nextMode : undefined,
+      updatedAt: Date.now(),
+    });
     setMentionQuery(null);
     window.setTimeout(() => {
-      textareaRef.current?.focus();
+      editorRef.current?.focus();
     }, 0);
   };
 
@@ -320,29 +378,19 @@ export function Composer({ chat }: { chat: ChatSummary }) {
     await abortChat(chat.id);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const native = e.nativeEvent;
-    if (
-      composingRef.current ||
-      native.isComposing ||
-      native.keyCode === 229 ||
-      (e.key === 'Enter' && Date.now() - lastCompositionEndAtRef.current < 80)
-    ) {
-      return;
-    }
-
+  const handleSpecialKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): boolean => {
     if (mentionQuery !== null && mentionCandidates.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setMentionIdx((i) => (i + 1) % mentionCandidates.length);
-        return;
+        return true;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         setMentionIdx(
           (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length,
         );
-        return;
+        return true;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
@@ -350,18 +398,15 @@ export function Composer({ chat }: { chat: ChatSummary }) {
         if (picked?.profile) {
           insertMention(picked.agentProfileId, picked.profile.name);
         }
-        return;
+        return true;
       }
       if (e.key === 'Escape') {
+        e.preventDefault();
         setMentionQuery(null);
-        return;
+        return true;
       }
     }
-
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend();
-    }
+    return false;
   };
 
   const displayModelName = activeModelOption?.name || activeModelId || '默认模型';
@@ -506,19 +551,14 @@ export function Composer({ chat }: { chat: ChatSummary }) {
         </div>
       )}
 
-      <textarea
-        ref={textareaRef}
-        rows={3}
-        value={text}
-        onChange={(e) => handleTextChange(e.target.value)}
-        onKeyDown={handleKeyDown}
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={() => {
-          composingRef.current = false;
-          lastCompositionEndAtRef.current = Date.now();
-        }}
+      <RichMentionInput
+        ref={editorRef}
+        initialSegments={draftsByChat[chat.id]?.segments}
+        hasContent={text.length > 0}
+        onChange={handleEditorChange}
+        onMentionQueryChange={handleMentionQueryChange}
+        onKeyDownSpecial={handleSpecialKeyDown}
+        onSubmit={() => void handleSend()}
         placeholder={
           chat.type === 'group'
             ? isGenerating
@@ -530,8 +570,6 @@ export function Composer({ chat }: { chat: ChatSummary }) {
               ? '生成中可继续输入，按 Enter 加入待发送队列（当前轮完成后自动发送）'
               : `给 ${chat.title} 发送消息（Enter 发送，Shift+Enter 换行）`
         }
-        className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none"
-        style={{ color: 'var(--text-primary)' }}
       />
 
       <div className="mt-1.5 flex items-center justify-between gap-2">
@@ -543,11 +581,20 @@ export function Composer({ chat }: { chat: ChatSummary }) {
           {chat.type === 'group' && chat.members.length > 1 && (
             <button
               type="button"
-              onClick={() =>
-                setDispatchMode((m) =>
-                  m === 'sequential' ? 'parallel' : 'sequential',
-                )
-              }
+              onClick={() => {
+                const nextMode =
+                  dispatchMode === 'sequential' ? 'parallel' : 'sequential';
+                setDispatchMode(nextMode);
+                if (text.trim()) {
+                  setChatDraft(chat.id, {
+                    segments: segmentsRef.current,
+                    text,
+                    mentionedAgentIds: mentionedIds,
+                    dispatchMode: nextMode,
+                    updatedAt: Date.now(),
+                  });
+                }
+              }}
               className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] hover:bg-black/5 cursor-pointer"
               style={{
                 background:

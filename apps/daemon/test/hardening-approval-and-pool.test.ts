@@ -467,4 +467,96 @@ describe('Hardening: Approval Timeout, Session-Allow, & Stateful Catalog Dedup E
     expect(capturedPrompts[2]).toContain('<available_plugins_catalog>');
     expect(capturedPrompts[2]).toContain('skill-beta');
   }, 15000);
+
+  it('auto-settles stale pending approval cards at startup and via /api/approvals/:id/resolve fallback', async () => {
+    const dataDir = makeTempDir('weagent-stale-');
+    const daemon = await createDaemonServer({ dataDir, skipSeed: true });
+    daemons.push(daemon);
+    const baseUrl = await daemon.start(0, '127.0.0.1');
+
+    const agent = (
+      await fetch(`${baseUrl}/api/agents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'StaleApprovalAgent',
+          providerType: 'antigravity',
+          modelId: 'gemini-4-neon',
+          permissionTier: 'ask_all_writes',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const chat = (
+      await fetch(`${baseUrl}/api/chats`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'direct',
+          title: 'Stale Card Chat',
+          memberAgentIds: [agent.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+
+    // Seed a zombie pending approval card on a completed ('done') message
+    daemon.ctx.repos.messages.create({
+      chatId: chat.id,
+      senderType: 'agent',
+      senderAgentId: agent.id,
+      status: 'done',
+      blocks: [
+        {
+          type: 'approval_card',
+          approvalId: 'apr_zombie_1',
+          title: 'Zombie Approval',
+          kind: 'mcp_tool',
+          riskLevel: 'high',
+          status: 'pending',
+          expiresAt: Date.now() - 10_000,
+        },
+      ],
+    });
+
+    // Clicking resolve on the zombie card should gracefully clean it up instead of returning 404
+    const resolveRes = await fetch(
+      `${baseUrl}/api/approvals/apr_zombie_1/resolve`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved' }),
+      },
+    );
+    expect(resolveRes.status).toBe(200);
+    const resolveJson = (await resolveRes.json()) as {
+      ok: boolean;
+      staleCleared?: boolean;
+    };
+    expect(resolveJson).toEqual({ ok: true, staleCleared: true });
+
+    const msgs = daemon.ctx.repos.messages.listByChat(chat.id);
+    const card = msgs[0]?.blocks[0];
+    expect(card?.type === 'approval_card' && card.status).toBe('aborted');
+
+    // Seed another zombie card and verify startup cleanup settles it automatically
+    daemon.ctx.repos.messages.create({
+      chatId: chat.id,
+      senderType: 'agent',
+      senderAgentId: agent.id,
+      status: 'done',
+      blocks: [
+        {
+          type: 'approval_card',
+          approvalId: 'apr_zombie_2',
+          title: 'Startup Zombie Approval',
+          kind: 'mcp_tool',
+          riskLevel: 'high',
+          status: 'pending',
+          expiresAt: Date.now() - 5_000,
+        },
+      ],
+    });
+    const clearedCount = daemon.ctx.repos.messages.abortStalePendingApprovals();
+    expect(clearedCount).toBe(1);
+  }, 15000);
 });

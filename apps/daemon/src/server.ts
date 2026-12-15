@@ -56,6 +56,7 @@ export async function createDaemonServer(
     seedInitialDataIfEmpty(repos);
   }
   repos.messages.abortStaleStreamingMessages();
+  repos.messages.abortStalePendingApprovals();
   repos.handoffs.abortStalePendingHandoffs();
 
   const adapters = new AdapterRegistry(options.customAdapters);

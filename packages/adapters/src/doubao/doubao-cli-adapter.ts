@@ -10,6 +10,7 @@ import type {
   ReasoningEffort,
   ToolCallBlock,
 } from '@weagent/shared';
+import { AcpWorkerPool } from '../acp-client.js';
 import { restartDoubaoBackgroundService } from '../auth-status.js';
 import type {
   AdapterRunContext,
@@ -199,7 +200,20 @@ export function mapTierToDoubaoPermissionMode(tier: PermissionTier): string {
   }
 }
 
-export const DEFAULT_DOUBAO_FIRST_EVENT_TIMEOUT_MS = 45_000;
+export function mapTierToDoubaoAcpMode(tier: PermissionTier): string {
+  switch (tier) {
+    case 'read_only':
+      return 'plan';
+    case 'ask_all_writes':
+      return 'default';
+    case 'ask_high_risk':
+      return 'default';
+    case 'full_auto':
+      return 'bypass_permissions';
+  }
+}
+
+export const DEFAULT_DOUBAO_FIRST_EVENT_TIMEOUT_MS = 90_000;
 
 export function isDoubaoStaleSessionError(msg: string): boolean {
   return /No conversation found|session(?:_id|\s+id)?\s+not\s+found|conversation\s+not\s+found|会话不存在|会话无效|invalid session/i.test(
@@ -468,6 +482,7 @@ export function classifyDoubaoFailure(
 }
 
 export interface DoubaoCliAdapterOptions {
+  protocol?: 'auto' | 'acp' | 'stream_json';
   firstEventTimeoutMs?: number;
   restartService?: (
     cliPath: string,
@@ -478,21 +493,123 @@ export class DoubaoCliAdapter implements AgentAdapter {
   readonly providerType = 'doubao_cli' as const;
   readonly isStatefulSession = true;
 
+  private readonly acpPool = new AcpWorkerPool('Doubao');
   private readonly activeControllers = new Map<string, AbortController>();
+  private readonly acpSupportCache = new Map<string, boolean>();
+  private readonly protocol: 'auto' | 'acp' | 'stream_json';
   private readonly firstEventTimeoutMs: number;
   private readonly restartService: (
     cliPath: string,
   ) => Promise<{ running: boolean; restarted: boolean; message: string }>;
 
   constructor(opts: DoubaoCliAdapterOptions = {}) {
+    this.protocol = opts.protocol ?? 'auto';
     this.firstEventTimeoutMs =
       opts.firstEventTimeoutMs ?? DEFAULT_DOUBAO_FIRST_EVENT_TIMEOUT_MS;
     this.restartService =
       opts.restartService ?? ((p) => restartDoubaoBackgroundService(p, 10_000));
   }
 
+  private async supportsAcp(cliPath: string): Promise<boolean> {
+    if (this.protocol === 'acp') return true;
+    if (this.protocol === 'stream_json') return false;
+
+    const cached = this.acpSupportCache.get(cliPath);
+    if (cached !== undefined) return cached;
+
+    try {
+      const { stdout } = await execFileAsync(cliPath, ['acp', '--help'], {
+        timeout: 2500,
+      });
+      const supported = /acp serve|ACP v1/i.test(stdout);
+      this.acpSupportCache.set(cliPath, supported);
+      return supported;
+    } catch {
+      this.acpSupportCache.set(cliPath, false);
+      return false;
+    }
+  }
+
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
     const cliPath = resolveDoubaoCliPath(ctx.agentProfile.config.cliPath);
+    if (await this.supportsAcp(cliPath)) {
+      return this.runTurnAcp(ctx, cliPath);
+    }
+    return this.runTurnStreamJson(ctx, cliPath);
+  }
+
+  private async runTurnAcp(
+    ctx: AdapterRunContext,
+    cliPath: string,
+  ): Promise<AdapterTurnResult> {
+    const effort = ctx.agentProfile.config.reasoningEffort;
+    const modeId = mapTierToDoubaoAcpMode(ctx.effectiveTier);
+    const spawnArgs: string[] = ['acp', 'serve'];
+    if (ctx.cwd && fs.existsSync(ctx.cwd)) {
+      spawnArgs.push('-C', ctx.cwd);
+    }
+    spawnArgs.push('--permission-mode', modeId);
+    if (ctx.agentProfile.modelId) {
+      spawnArgs.push('--model', ctx.agentProfile.modelId);
+    }
+    if (effort && effort !== 'default') {
+      spawnArgs.push('--effort', effort);
+    }
+
+    const prefixParts = [
+      ctx.agentProfile.systemPrompt?.trim()
+        ? `[系统人设]\n${ctx.agentProfile.systemPrompt.trim()}`
+        : '',
+      ctx.resolvedPlugins.skillsPromptAppend?.trim(),
+      ctx.effectiveTier === 'read_only'
+        ? '【严格只读约束】当前会话处于只读模式，禁止创建、修改、删除任何文件或执行改变状态的命令。'
+        : '',
+    ].filter(Boolean);
+
+    return this.acpPool.runTurn(ctx, {
+      command: cliPath,
+      spawnArgs,
+      configSignature: JSON.stringify({
+        modelId: ctx.agentProfile.modelId || '',
+        effort: effort || 'default',
+        modeId,
+      }),
+      mcpServers: [],
+      modeId,
+      firstEventTimeoutMs: this.firstEventTimeoutMs,
+      onTimeoutBeforeRetry: async () => {
+        await this.restartService(cliPath);
+      },
+      buildPromptText: (isNewSession) => {
+        if (isNewSession && prefixParts.length > 0) {
+          return [...prefixParts, ctx.prompt].join('\n\n');
+        }
+        return ctx.prompt;
+      },
+      mapError: (err) => {
+        const msg = err.message;
+        const kind = classifyDoubaoFailure(msg);
+        if (kind === 'not_logged_in') {
+          const authErr = new Error(
+            `Doubao CLI 尚未登录或会话已失效：请在终端执行 "doubao login" 后重试。（${msg.slice(0, 200)}）`,
+          ) as Error & { authRequired?: boolean };
+          authErr.authRequired = true;
+          return authErr;
+        }
+        if (/ENOENT/.test(msg)) {
+          return new Error(
+            `未找到 doubao CLI（路径：${cliPath}）。请运行 "npm install -g @bytedance/doubao-cli --foreground-scripts && doubao login"，或改用「Doubao.app 桌面桥接 / 火山方舟 API」。`,
+          );
+        }
+        return err;
+      },
+    });
+  }
+
+  private async runTurnStreamJson(
+    ctx: AdapterRunContext,
+    cliPath: string,
+  ): Promise<AdapterTurnResult> {
     const promptParts = [
       ctx.agentProfile.systemPrompt?.trim()
         ? `[系统人设]\n${ctx.agentProfile.systemPrompt.trim()}`
@@ -687,6 +804,8 @@ export class DoubaoCliAdapter implements AgentAdapter {
         if (timedOutWaitingForFirstEvent) {
           if (attempt === 0) {
             await this.restartService(cliPath);
+            activeResumeSessionId = null;
+            sessionId = null;
             continue;
           }
           throw new Error(
@@ -757,11 +876,17 @@ export class DoubaoCliAdapter implements AgentAdapter {
 
   async abort(runId: string): Promise<void> {
     this.activeControllers.get(runId)?.abort();
+    await this.acpPool.abort(runId);
+  }
+
+  async disposeSession(chatId: string, agentProfileId: string): Promise<void> {
+    await this.acpPool.disposeSession(chatId, agentProfileId);
   }
 
   async disposeAll(): Promise<void> {
     for (const c of this.activeControllers.values()) c.abort();
     this.activeControllers.clear();
+    await this.acpPool.disposeAll();
   }
 
   async healthCheck(): Promise<AdapterHealth> {

@@ -20,6 +20,11 @@ import type {
 } from '@weagent/shared';
 import { api } from '../lib/api';
 import {
+  loadAllChatDrafts,
+  saveAllChatDrafts,
+  type ChatDraft,
+} from '../lib/chat-drafts';
+import {
   DEFAULT_WEB_NOTIFICATION_PREFS,
   dispatchDesktopNotification,
   evaluateNotificationForEvent,
@@ -85,6 +90,7 @@ interface AppState {
 
   pendingApprovalsByChat: Record<string, string[]>;
   highlightedMessageId: string | null;
+  draftsByChat: Record<string, ChatDraft>;
   desktopPrefs: DesktopPreferences;
   desktopShortcutRegistered: boolean;
   desktopShortcutError: string | null;
@@ -140,6 +146,9 @@ interface AppState {
   ) => Promise<void>;
   markActiveChatReadIfFocused: () => Promise<void>;
   navigateToChatMessage: (chatId: string, messageId?: string) => Promise<void>;
+  reconcileExpiredApprovals: () => void;
+  setChatDraft: (chatId: string, draft: ChatDraft | null) => void;
+  clearChatDraft: (chatId: string) => void;
 
   handleWsEvent: (event: UnifiedEvent) => void;
 }
@@ -158,12 +167,19 @@ function isDocumentActive(): boolean {
   return document.hasFocus() && document.visibilityState !== 'hidden';
 }
 
-function extractPendingApprovalIds(messages: Message[]): string[] {
+export function extractPendingApprovalIds(
+  messages: Message[],
+  now = Date.now(),
+): string[] {
   const ids = new Set<string>();
   for (const msg of messages) {
     for (const block of msg.blocks) {
       if (block.type === 'approval_card' && block.status === 'pending') {
-        ids.add(block.approvalId);
+        const expired =
+          typeof block.expiresAt === 'number' && block.expiresAt <= now;
+        if (msg.status === 'streaming' && !expired) {
+          ids.add(block.approvalId);
+        }
       } else if (
         block.type === 'handoff_card' &&
         block.status === 'pending_approval'
@@ -171,7 +187,8 @@ function extractPendingApprovalIds(messages: Message[]): string[] {
         ids.add(block.handoffId);
       } else if (
         block.type === 'external_handoff_card' &&
-        block.status === 'waiting_reply'
+        block.status === 'waiting_reply' &&
+        msg.status === 'streaming'
       ) {
         ids.add(block.handoffId);
       }
@@ -308,6 +325,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pendingApprovalsByChat: {},
   highlightedMessageId: null,
+  draftsByChat: loadAllChatDrafts(),
   desktopPrefs:
     typeof window !== 'undefined' && !window.weagentDesktop?.isElectron
       ? loadWebNotificationPrefs()
@@ -512,6 +530,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
       syncDesktopStatus(get());
+      get().reconcileExpiredApprovals();
       if (readRes.chat.projectId) {
         await get().loadProjectContext(readRes.chat.projectId);
       }
@@ -888,6 +907,98 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }, 3500);
     }
+  },
+
+  reconcileExpiredApprovals: () => {
+    const now = Date.now();
+    let anyChanged = false;
+
+    set((s) => {
+      const nextMessagesByChat = { ...s.messagesByChat };
+      const nextPending = { ...s.pendingApprovalsByChat };
+
+      for (const [chatId, list] of Object.entries(s.messagesByChat)) {
+        let chatChanged = false;
+        const nextList = list.map((msg) => {
+          let msgChanged = false;
+          const nextBlocks = msg.blocks.map((b) => {
+            if (b.type === 'approval_card' && b.status === 'pending') {
+              const expired =
+                typeof b.expiresAt === 'number' && b.expiresAt <= now;
+              if (msg.status !== 'streaming' || expired) {
+                msgChanged = true;
+                return { ...b, status: 'aborted' as const, resolvedAt: now };
+              }
+            }
+            if (
+              b.type === 'external_handoff_card' &&
+              b.status === 'waiting_reply' &&
+              msg.status !== 'streaming'
+            ) {
+              msgChanged = true;
+              return { ...b, status: 'cancelled' as const, resolvedAt: now };
+            }
+            return b;
+          });
+          if (msgChanged) {
+            chatChanged = true;
+            return { ...msg, blocks: nextBlocks };
+          }
+          return msg;
+        });
+
+        if (chatChanged) {
+          anyChanged = true;
+          nextMessagesByChat[chatId] = nextList;
+        }
+
+        const remaining = extractPendingApprovalIds(nextList, now);
+        const prevLen = (nextPending[chatId] || []).length;
+        if (remaining.length !== prevLen) {
+          anyChanged = true;
+        }
+        if (remaining.length > 0) {
+          nextPending[chatId] = remaining;
+        } else if (nextPending[chatId]) {
+          delete nextPending[chatId];
+          anyChanged = true;
+        }
+      }
+
+      if (!anyChanged) return s;
+      return {
+        messagesByChat: nextMessagesByChat,
+        pendingApprovalsByChat: nextPending,
+      };
+    });
+
+    if (anyChanged) {
+      syncDesktopStatus(get());
+    }
+  },
+
+  setChatDraft: (chatId, draft) => {
+    set((s) => {
+      const next = { ...s.draftsByChat };
+      if (!draft || !draft.text.trim()) {
+        if (!next[chatId]) return s;
+        delete next[chatId];
+      } else {
+        next[chatId] = draft;
+      }
+      saveAllChatDrafts(next);
+      return { draftsByChat: next };
+    });
+  },
+
+  clearChatDraft: (chatId) => {
+    set((s) => {
+      if (!s.draftsByChat[chatId]) return s;
+      const next = { ...s.draftsByChat };
+      delete next[chatId];
+      saveAllChatDrafts(next);
+      return { draftsByChat: next };
+    });
   },
 
   handleWsEvent: (event) => {

@@ -51,24 +51,39 @@ function getKindVisual(block: ApprovalCardBlock) {
 
 export function ApprovalCard({ block }: { block: ApprovalCardBlock }) {
   const pushToast = useAppStore((s) => s.pushToast);
+  const reconcileExpiredApprovals = useAppStore(
+    (s) => s.reconcileExpiredApprovals,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [mountTime] = useState(() => Date.now());
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (block.status !== 'pending') return;
+    if (block.expiresAt !== undefined && Date.now() >= block.expiresAt) {
+      reconcileExpiredApprovals();
+      return;
+    }
     const timer = setInterval(() => {
-      setNowMs(Date.now());
+      const nextNow = Date.now();
+      setNowMs(nextNow);
+      if (block.expiresAt !== undefined && nextNow >= block.expiresAt) {
+        reconcileExpiredApprovals();
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [block.status]);
+  }, [block.status, block.expiresAt, reconcileExpiredApprovals]);
 
   const handleResolve = async (
     decision: 'approved' | 'approved_for_session' | 'rejected',
   ) => {
     setSubmitting(true);
     try {
-      await api.resolveApproval(block.approvalId, decision);
+      const res = await api.resolveApproval(block.approvalId, decision);
+      if (res.staleCleared) {
+        reconcileExpiredApprovals();
+        pushToast('该审批已超时失效并自动清理', 'info');
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '审批提交失败', 'error');
     } finally {
@@ -105,7 +120,7 @@ export function ApprovalCard({ block }: { block: ApprovalCardBlock }) {
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {block.status === 'pending' && remainingMs !== null && (
+          {block.status === 'pending' && remainingMs !== null && remainingMs > 0 && (
             <span
               className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
               style={{

@@ -14,6 +14,7 @@ export interface DesktopPreferencesState {
   preferences: DesktopPreferences;
   shortcutRegistered: boolean;
   shortcutError: string | null;
+  rejectedShortcut?: string | null;
   platform: string;
 }
 
