@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMember } from '@weagent/shared';
 import {
+  detectReciprocalLoop,
   detectSequentialHandoff,
   findAutoHandoffTargets,
   findOrderedMentions,
@@ -78,5 +79,25 @@ describe('group routing & mention detection', () => {
 
     const targets = findAutoHandoffTargets(reply, 'agent_agy', members);
     expect(targets.map((t) => t.agentProfileId)).toEqual(['agent_wb']);
+  });
+
+  it('detects reciprocal loop intent and extracts explicit round counts', () => {
+    const q1 = '@Antigravity @WorkBuddy CLI 相互出题并回答';
+    const m1 = findOrderedMentions(q1, members);
+    expect(detectReciprocalLoop(q1, m1)).toEqual({
+      enabled: true,
+      requestedTurns: undefined,
+    });
+
+    const q2 = '@Antigravity @WorkBuddy CLI 互相辩论 3 轮';
+    const m2 = findOrderedMentions(q2, members);
+    expect(detectReciprocalLoop(q2, m2)).toEqual({
+      enabled: true,
+      requestedTurns: 6,
+    });
+
+    const q3 = '@Antigravity @WorkBuddy CLI 请解释什么是 WAL';
+    const m3 = findOrderedMentions(q3, members);
+    expect(detectReciprocalLoop(q3, m3)).toEqual({ enabled: false });
   });
 });

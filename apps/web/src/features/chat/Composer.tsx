@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Brain,
   Check,
   ChevronDown,
+  Clock,
   Cpu,
   FileText,
+  GitFork,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Send,
   Square,
+  Trash2,
   User,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   REASONING_EFFORT_LABELS,
@@ -22,7 +28,7 @@ import {
   type ReasoningEffort,
 } from '@weagent/shared';
 import { api } from '../../lib/api';
-import { useAppStore } from '../../stores/useAppStore';
+import { useAppStore, type QueuedChatMessage } from '../../stores/useAppStore';
 
 export function Composer({ chat }: { chat: ChatSummary }) {
   const {
@@ -30,6 +36,12 @@ export function Composer({ chat }: { chat: ChatSummary }) {
     removeQuotedArtifact,
     clearQuotedArtifacts,
     runningRunsByChat,
+    queuedMessagesByChat,
+    messagesByChat,
+    enqueueChatMessage,
+    removeQueuedMessage,
+    sendQueuedMessageNow,
+    abortChat,
     modelsByProvider,
     loadingModelsFor,
     loadProviderModels,
@@ -43,6 +55,9 @@ export function Composer({ chat }: { chat: ChatSummary }) {
   const [mentionIdx, setMentionIdx] = useState(0);
   const [mentionedIds, setMentionedIds] = useState<string[]>([]);
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
+  const [dispatchMode, setDispatchMode] = useState<'sequential' | 'parallel'>(
+    'sequential',
+  );
   const [openMenu, setOpenMenu] = useState<'member' | 'model' | 'effort' | null>(
     null,
   );
@@ -50,9 +65,34 @@ export function Composer({ chat }: { chat: ChatSummary }) {
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const composingRef = useRef(false);
+  const lastCompositionEndAtRef = useRef(0);
 
   const quoted = quotedArtifactsByChat[chat.id] || [];
   const runningIds = runningRunsByChat[chat.id] || [];
+  const queuedList = queuedMessagesByChat[chat.id] || [];
+  const isGenerating = sending || runningIds.length > 0;
+
+  const implicitTargetName = useMemo(() => {
+    if (chat.type !== 'group') return null;
+    const msgs = messagesByChat[chat.id] || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.senderType === 'agent' && m.senderAgentId) {
+        const found = chat.members.find(
+          (cm) => cm.agentProfileId === m.senderAgentId,
+        );
+        if (found?.profile?.name) return found.profile.name;
+      }
+    }
+    if (chat.orchestratorAgentId) {
+      const host = chat.members.find(
+        (cm) => cm.agentProfileId === chat.orchestratorAgentId,
+      );
+      if (host?.profile?.name) return host.profile.name;
+    }
+    return null;
+  }, [chat.type, chat.id, chat.members, chat.orchestratorAgentId, messagesByChat]);
 
   // Target member for model / reasoning controls
   const targetMember = useMemo(() => {
@@ -69,9 +109,10 @@ export function Composer({ chat }: { chat: ChatSummary }) {
   const targetProfile = targetMember?.profile || null;
   const targetProvider = targetProfile?.providerType;
 
-  // Reset selected target when switching chats
+  // Reset selected target & dispatch mode when switching chats
   useEffect(() => {
     setSelectedTargetId(chat.members[0]?.agentProfileId || null);
+    setDispatchMode('sequential');
     setOpenMenu(null);
   }, [chat.id]);
 
@@ -222,32 +263,74 @@ export function Composer({ chat }: { chat: ChatSummary }) {
 
   const handleSend = async () => {
     const trimmed = text.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed) return;
+
+    const quotedIds = quoted.map((a) => a.id);
+    const currentDispatchMode =
+      chat.type === 'group' ? dispatchMode : undefined;
+
+    if (isGenerating) {
+      enqueueChatMessage(chat.id, {
+        content: trimmed,
+        mentionedAgentIds: mentionedIds,
+        quotedArtifactIds: quotedIds,
+        dispatchMode: currentDispatchMode,
+      });
+      setText('');
+      setMentionQuery(null);
+      setMentionedIds([]);
+      clearQuotedArtifacts(chat.id);
+      return;
+    }
+
     setSending(true);
     try {
-      const quotedIds = quoted.map((a) => a.id);
       setText('');
       setMentionQuery(null);
       await api.sendMessage(chat.id, {
         content: trimmed,
         mentionedAgentIds: mentionedIds,
         quotedArtifactIds: quotedIds,
+        dispatchMode: currentDispatchMode,
       });
       setMentionedIds([]);
       clearQuotedArtifacts(chat.id);
     } catch (err) {
+      setText(trimmed);
       pushToast(err instanceof Error ? err.message : '发送失败', 'error');
     } finally {
       setSending(false);
     }
   };
 
+  const handleEditQueuedItem = (item: QueuedChatMessage) => {
+    removeQueuedMessage(chat.id, item.id);
+    setText(item.content);
+    setMentionedIds(item.mentionedAgentIds);
+    if (item.dispatchMode) {
+      setDispatchMode(item.dispatchMode);
+    }
+    setMentionQuery(null);
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 0);
+  };
+
   const handleAbortChatRuns = async () => {
-    await Promise.all(runningIds.map((rid) => api.abortRun(rid)));
-    pushToast('已停止当前会话生成', 'info');
+    await abortChat(chat.id);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const native = e.nativeEvent;
+    if (
+      composingRef.current ||
+      native.isComposing ||
+      native.keyCode === 229 ||
+      (e.key === 'Enter' && Date.now() - lastCompositionEndAtRef.current < 80)
+    ) {
+      return;
+    }
+
     if (mentionQuery !== null && mentionCandidates.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -329,6 +412,75 @@ export function Composer({ chat }: { chat: ChatSummary }) {
         </div>
       )}
 
+      {/* Queued Messages Bar (mounted above input when generating) */}
+      {queuedList.length > 0 && (
+        <div
+          className="mb-2.5 rounded-lg border p-2 space-y-1.5"
+          style={{
+            background: 'var(--bg-subtle)',
+            borderColor: 'var(--border-color)',
+          }}
+        >
+          <div
+            className="flex items-center justify-between text-[10.5px] font-medium"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <span className="inline-flex items-center gap-1">
+              <Clock className="h-3 w-3 text-[#07c160]" />
+              <span>
+                待发送队列（{queuedList.length} 条 · 当前任务完成后自动发出）
+              </span>
+            </span>
+          </div>
+          <div className="space-y-1 max-h-28 overflow-y-auto">
+            {queuedList.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+                style={{
+                  background: 'var(--bg-panel)',
+                  borderColor: 'var(--border-color)',
+                }}
+              >
+                <span className="min-w-0 flex-1 truncate">{item.content}</span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void sendQueuedMessageNow(chat.id, item.id)}
+                    className="inline-flex items-center gap-0.5 rounded px-2 py-0.5 text-[11px] font-medium text-white hover:opacity-90 cursor-pointer"
+                    style={{ background: 'var(--accent-green)' }}
+                    title="打断当前轮次并立即发送"
+                  >
+                    <Zap className="h-3 w-3" />
+                    <span>立即发送</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleEditQueuedItem(item)}
+                    className="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[11px] hover:bg-black/5 cursor-pointer"
+                    style={{ borderColor: 'var(--border-color)' }}
+                    title="放回输入框编辑"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>编辑</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeQueuedMessage(chat.id, item.id)}
+                    className="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[11px] text-red-500 hover:bg-red-500/10 cursor-pointer"
+                    style={{ borderColor: 'var(--border-color)' }}
+                    title="删除此排队消息"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>删除</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Quoted Artifacts Chips */}
       {quoted.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
@@ -360,10 +512,23 @@ export function Composer({ chat }: { chat: ChatSummary }) {
         value={text}
         onChange={(e) => handleTextChange(e.target.value)}
         onKeyDown={handleKeyDown}
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+          lastCompositionEndAtRef.current = Date.now();
+        }}
         placeholder={
           chat.type === 'group'
-            ? '输入指令，使用 @成员名 指定 Agent 执行（Enter 发送，Shift+Enter 换行）'
-            : `给 ${chat.title} 发送消息（Enter 发送，Shift+Enter 换行）`
+            ? isGenerating
+              ? '生成中可继续输入，按 Enter 加入待发送队列（当前轮完成后自动发送）'
+              : implicitTargetName
+                ? `直接发送默认继续与 @${implicitTargetName} 对话（输入 @ 可切换对象，Enter 发送）`
+                : '输入指令，使用 @成员名 指定首位发言者（默认按 @ 顺序依次回复，Enter 发送）'
+            : isGenerating
+              ? '生成中可继续输入，按 Enter 加入待发送队列（当前轮完成后自动发送）'
+              : `给 ${chat.title} 发送消息（Enter 发送，Shift+Enter 换行）`
         }
         className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none"
         style={{ color: 'var(--text-primary)' }}
@@ -375,6 +540,45 @@ export function Composer({ chat }: { chat: ChatSummary }) {
           ref={toolbarRef}
           className="relative flex flex-wrap items-center gap-1.5"
         >
+          {chat.type === 'group' && chat.members.length > 1 && (
+            <button
+              type="button"
+              onClick={() =>
+                setDispatchMode((m) =>
+                  m === 'sequential' ? 'parallel' : 'sequential',
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] hover:bg-black/5 cursor-pointer"
+              style={{
+                background:
+                  dispatchMode === 'parallel'
+                    ? 'rgba(7, 193, 96, 0.1)'
+                    : 'var(--bg-subtle)',
+                borderColor:
+                  dispatchMode === 'parallel'
+                    ? 'var(--accent-green)'
+                    : 'var(--border-color)',
+                color:
+                  dispatchMode === 'parallel'
+                    ? '#07c160'
+                    : 'var(--text-secondary)',
+              }}
+              title={
+                dispatchMode === 'sequential'
+                  ? '当前：@多个 Agent 时按顺序先后发言（互答指令自动轮流循环）；点击可切换为并行回复'
+                  : '当前：@多个 Agent 时同时并行回复（互答或带箭头指令仍自动顺序）；点击切回顺序接力'
+              }
+            >
+              {dispatchMode === 'sequential' ? (
+                <ArrowRight className="h-3 w-3 text-[#07c160]" />
+              ) : (
+                <GitFork className="h-3 w-3 text-[#07c160]" />
+              )}
+              <span>
+                {dispatchMode === 'sequential' ? '顺序接力' : '并行回复'}
+              </span>
+            </button>
+          )}
           {chat.type === 'group' && chat.members.length > 1 && targetProfile && (
             <div className="relative">
               <button
@@ -649,27 +853,50 @@ export function Composer({ chat }: { chat: ChatSummary }) {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {runningIds.length > 0 && (
+          {!isGenerating ? (
             <button
               type="button"
-              onClick={handleAbortChatRuns}
-              className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-500/10 cursor-pointer"
-              style={{ borderColor: 'var(--border-color)' }}
+              disabled={!text.trim()}
+              onClick={() => void handleSend()}
+              className="inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-40"
+              style={{ background: 'var(--accent-green)' }}
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>发送</span>
+            </button>
+          ) : !text.trim() ? (
+            <button
+              type="button"
+              onClick={() => void handleAbortChatRuns()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#fa5151] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 cursor-pointer"
+              title="停止当前会话正在生成的任务"
             >
               <Square className="h-3 w-3 fill-current" />
               <span>停止生成</span>
             </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleAbortChatRuns()}
+                className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-2.5 py-1.5 text-xs font-medium text-red-500 hover:bg-red-500/10 cursor-pointer"
+                title="停止当前生成"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>停止</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSend()}
+                className="inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
+                style={{ background: 'var(--accent-green)' }}
+                title="加入待发送队列，当前任务跑完后自动发送"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                <span>排队发送</span>
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            disabled={!text.trim() || sending}
-            onClick={() => void handleSend()}
-            className="inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-40"
-            style={{ background: 'var(--accent-green)' }}
-          >
-            <Send className="h-3.5 w-3.5" />
-            <span>发送</span>
-          </button>
         </div>
       </div>
     </div>

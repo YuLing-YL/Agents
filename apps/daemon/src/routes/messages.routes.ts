@@ -23,6 +23,7 @@ export async function registerMessageRoutes(
         mentionedAgentIds: z.array(z.string()).optional(),
         quotedArtifactIds: z.array(z.string()).optional(),
         replyToId: z.string().optional(),
+        dispatchMode: z.enum(['sequential', 'parallel']).optional(),
       });
       const body = schema.parse(req.body);
       try {
@@ -77,6 +78,14 @@ export async function registerMessageRoutes(
           .code(404)
           .send({ error: err instanceof Error ? err.message : String(err) });
       }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/chats/:id/abort',
+    async (req) => {
+      const count = await ctx.orchestrator.abortChatRuns(req.params.id);
+      return { ok: true, count };
     },
   );
 

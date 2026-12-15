@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import path from 'node:path';
+import { openNodeSqliteCompat } from './node-sqlite-compat.js';
 import { resolveDataDir } from './paths.js';
 import * as schema from './schema.js';
 
@@ -137,7 +138,7 @@ export interface WeAgentDbHandle {
 export function openDatabase(overrideDataDir?: string): WeAgentDbHandle {
   const dataDir = resolveDataDir(overrideDataDir);
   const dbPath = path.join(dataDir, 'weagent.db');
-  const sqlite = new Database(dbPath);
+  const sqlite = openNodeSqliteCompat(dbPath) ?? new Database(dbPath);
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');
   sqlite.pragma('busy_timeout = 5000');

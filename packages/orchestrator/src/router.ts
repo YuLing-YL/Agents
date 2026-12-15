@@ -37,10 +37,12 @@ import { ApprovalGate } from './approval-gate.js';
 import { extractFileChangesArtifact } from './artifact-extractor.js';
 import {
   buildAgentPromptAndHistory,
+  CONTEXT_RESET_MARKER,
   type HandoffTurnContext,
 } from './context-builder.js';
 import { ExternalHandoffGate } from './external-handoff-gate.js';
 import {
+  detectReciprocalLoop,
   detectSequentialHandoff,
   findAutoHandoffTargets,
   findOrderedMentions,
@@ -98,6 +100,8 @@ export class ChatOrchestrator {
   private readonly mcpClientPool = new McpClientPool();
   private readonly sessionApprovedPlugins = new Set<string>();
   private readonly lastCatalogHashBySession = new Map<string, string>();
+  private readonly lastInterruptedAgentByChat = new Map<string, string>();
+  private readonly pendingInterruptNoticeBySession = new Set<string>();
   private readonly writeLock = new ProjectWriteLock();
   private agentHubBaseUrl: string | null = null;
   readonly approvalGate = new ApprovalGate();
@@ -684,6 +688,127 @@ export class ChatOrchestrator {
     return this.activeRuns.size;
   }
 
+  getActiveRunIdsByChat(): Record<string, string[]> {
+    const byChat: Record<string, string[]> = {};
+    for (const run of this.activeRuns.values()) {
+      if (!byChat[run.chatId]) {
+        byChat[run.chatId] = [];
+      }
+      byChat[run.chatId].push(run.runId);
+    }
+    return byChat;
+  }
+
+  async abortChatRuns(chatId: string): Promise<number> {
+    const runIds = Array.from(this.activeRuns.values())
+      .filter((r) => r.chatId === chatId)
+      .map((r) => r.runId);
+    await Promise.all(runIds.map((id) => this.abortRun(id)));
+
+    const abortedHandoffs = this.handoffGate.abortByChatId(chatId);
+    for (const h of abortedHandoffs) {
+      if (h.pipelineId) {
+        this.abortedPipelines.add(h.pipelineId);
+      }
+      this.repos.handoffs.updateStatusAndPrompt(h.handoffId, 'aborted');
+      this.updateHandoffCardOnMessage(h.messageId, h.handoffId, 'aborted');
+      this.emit({
+        type: 'handoff_resolved',
+        runId: h.runId,
+        chatId: h.chatId,
+        agentProfileId: h.fromAgentId,
+        messageId: h.messageId,
+        handoffId: h.handoffId,
+        status: 'aborted',
+      });
+    }
+    return runIds.length + abortedHandoffs.length;
+  }
+
+  private resolveImplicitGroupTarget(chat: ChatSummary): ChatMember | null {
+    const interruptedId = this.lastInterruptedAgentByChat.get(chat.id);
+    if (interruptedId) {
+      const m = chat.members.find(
+        (cm) => cm.agentProfileId === interruptedId && Boolean(cm.profile),
+      );
+      if (m) return m;
+    }
+
+    const messages = this.repos.messages.listByChat(chat.id);
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (msg.senderType === 'agent' && msg.senderAgentId) {
+        const m = chat.members.find(
+          (cm) =>
+            cm.agentProfileId === msg.senderAgentId && Boolean(cm.profile),
+        );
+        if (m) return m;
+      }
+    }
+
+    if (chat.orchestratorAgentId) {
+      const host = chat.members.find(
+        (cm) =>
+          cm.agentProfileId === chat.orchestratorAgentId &&
+          Boolean(cm.profile),
+      );
+      if (host) return host;
+    }
+
+    return null;
+  }
+
+  async resetChatContext(
+    chatId: string,
+  ): Promise<{ ok: boolean; systemMessage: Message }> {
+    const chat = this.repos.chats.getSummaryById(chatId);
+    if (!chat) {
+      throw new Error(`会话不存在: ${chatId}`);
+    }
+
+    await this.abortChatRuns(chatId);
+    this.lastInterruptedAgentByChat.delete(chatId);
+
+    const sysMsg = this.repos.messages.create({
+      chatId,
+      senderType: 'system',
+      blocks: [
+        {
+          type: 'text',
+          text: `${CONTEXT_RESET_MARKER} 以下开始全新对话上下文，忽略此前的历史任务。`,
+        },
+      ],
+      status: 'done',
+    });
+    this.emit({ type: 'message_created', chatId, message: sysMsg });
+
+    for (const member of chat.members) {
+      const key = `${chatId}:${member.agentProfileId}`;
+      this.pendingInterruptNoticeBySession.delete(key);
+      this.lastCatalogHashBySession.delete(key);
+      if (member.profile) {
+        try {
+          const adapter = this.adapters.get(member.profile.providerType);
+          await adapter.disposeSession?.(chatId, member.agentProfileId);
+        } catch {
+          // best-effort cleanup
+        }
+      }
+      this.repos.chats.setMemberSessionId(chatId, member.agentProfileId, null);
+      this.repos.chats.setMemberLastSeenMessageId(
+        chatId,
+        member.agentProfileId,
+        sysMsg.id,
+      );
+    }
+
+    const updatedChat = this.repos.chats.getSummaryById(chatId);
+    if (updatedChat) {
+      this.emit({ type: 'chat_updated', chat: updatedChat });
+    }
+    return { ok: true, systemMessage: sysMsg };
+  }
+
   async sendUserMessage(
     chatId: string,
     input: SendMessageRequest,
@@ -744,59 +869,93 @@ export class ChatOrchestrator {
       );
 
       if (orderedMentions.length === 0) {
-        const sysMsg = this.repos.messages.create({
-          chatId,
-          senderType: 'system',
-          blocks: [
-            {
-              type: 'text',
-              text: '群聊中请使用 `@成员名` 指定要响应的联系人（支持同时 @ 多个成员并行，或使用 `@A ... -> @B ...` / `让 @B 回答` 顺序接力）。',
-            },
-          ],
-          status: 'done',
-        });
-        this.emit({ type: 'message_created', chatId, message: sysMsg });
-        const refreshed = this.repos.chats.getSummaryById(chatId);
-        if (refreshed) this.emit({ type: 'chat_updated', chat: refreshed });
-        return { userMessage, runIds: [] };
-      }
-
-      const isSequential = detectSequentialHandoff(
-        input.content,
-        orderedMentions,
-      );
-
-      if (isSequential) {
-        const pipelineId = `pipe_${crypto.randomUUID().slice(0, 8)}`;
-        const firstRunId = `run_${crypto.randomUUID().slice(0, 10)}`;
-        runIds.push(firstRunId);
-        void this.runSequentialPipeline({
-          pipelineId,
-          firstRunId,
-          chat,
-          userMessage,
-          quotedArtifacts,
-          queue: orderedMentions.map((m) => ({ member: m.member })),
-          originalUserRequest: input.content,
-          startingHopIndex: 0,
-        });
-      } else {
-        const batchIds = new Set(
-          orderedMentions.map((m) => m.member.agentProfileId),
-        );
-        for (const { member } of orderedMentions) {
-          if (!member.profile) continue;
+        const implicitTarget = this.resolveImplicitGroupTarget(chat);
+        if (implicitTarget?.profile) {
+          this.lastInterruptedAgentByChat.delete(chatId);
           const runId = `run_${crypto.randomUUID().slice(0, 10)}`;
           runIds.push(runId);
           void this.runSingleAndAutoHandoff({
             runId,
             chat,
-            member,
+            member: implicitTarget,
             userMessage,
             quotedArtifacts,
             originalUserRequest: input.content,
-            skipInitialBatchIds: batchIds,
+            skipInitialBatchIds: new Set([implicitTarget.agentProfileId]),
           });
+        } else {
+          const sysMsg = this.repos.messages.create({
+            chatId,
+            senderType: 'system',
+            blocks: [
+              {
+                type: 'text',
+                text: '群聊中请先使用 `@成员名` 指定首位发言者（若已配置群主则默认由群主回答；之后不写 `@` 会自动延续当前对话对象）。',
+              },
+            ],
+            status: 'done',
+          });
+          this.emit({ type: 'message_created', chatId, message: sysMsg });
+          const refreshed = this.repos.chats.getSummaryById(chatId);
+          if (refreshed) this.emit({ type: 'chat_updated', chat: refreshed });
+          return { userMessage, runIds: [] };
+        }
+      } else {
+        this.lastInterruptedAgentByChat.delete(chatId);
+        const hasExplicitArrowOrSeq = detectSequentialHandoff(
+          input.content,
+          orderedMentions,
+        );
+        const reciprocal = detectReciprocalLoop(input.content, orderedMentions);
+        const isParallelRequested =
+          input.dispatchMode === 'parallel' &&
+          !hasExplicitArrowOrSeq &&
+          !reciprocal.enabled;
+
+        if (!isParallelRequested) {
+          const pipelineId = `pipe_${crypto.randomUUID().slice(0, 8)}`;
+          const firstRunId = `run_${crypto.randomUUID().slice(0, 10)}`;
+          runIds.push(firstRunId);
+          const participants = orderedMentions.map((m) => m.member);
+          const totalTurns = reciprocal.enabled
+            ? Math.min(
+                reciprocal.requestedTurns ?? Math.max(chat.maxHops, 4),
+                Math.max(chat.maxHops, 2),
+              )
+            : undefined;
+
+          void this.runSequentialPipeline({
+            pipelineId,
+            firstRunId,
+            chat,
+            userMessage,
+            quotedArtifacts,
+            queue: participants.map((member) => ({ member })),
+            originalUserRequest: input.content,
+            startingHopIndex: 0,
+            reciprocalLoop:
+              reciprocal.enabled && totalTurns
+                ? { participants, totalTurns }
+                : undefined,
+          });
+        } else {
+          const batchIds = new Set(
+            orderedMentions.map((m) => m.member.agentProfileId),
+          );
+          for (const { member } of orderedMentions) {
+            if (!member.profile) continue;
+            const runId = `run_${crypto.randomUUID().slice(0, 10)}`;
+            runIds.push(runId);
+            void this.runSingleAndAutoHandoff({
+              runId,
+              chat,
+              member,
+              userMessage,
+              quotedArtifacts,
+              originalUserRequest: input.content,
+              skipInitialBatchIds: batchIds,
+            });
+          }
         }
       }
     }
@@ -1142,6 +1301,10 @@ export class ChatOrchestrator {
   async abortRun(runId: string): Promise<boolean> {
     const active = this.activeRuns.get(runId);
     if (!active) return false;
+    this.lastInterruptedAgentByChat.set(active.chatId, active.agentProfileId);
+    this.pendingInterruptNoticeBySession.add(
+      `${active.chatId}:${active.agentProfileId}`,
+    );
     if (active.pipelineId) {
       this.abortedPipelines.add(active.pipelineId);
       const abortedHandoffs = this.handoffGate.abortByPipelineId(
@@ -1332,6 +1495,10 @@ export class ChatOrchestrator {
     queue: Array<{ member: ChatMember; handoffFrom?: PipelineStepHandoff }>;
     originalUserRequest: string;
     startingHopIndex: number;
+    reciprocalLoop?: {
+      participants: ChatMember[];
+      totalTurns: number;
+    };
   }): Promise<void> {
     const queue = [...params.queue];
     let hopIndex = params.startingHopIndex;
@@ -1480,11 +1647,27 @@ export class ChatOrchestrator {
           freshMember.profile.handoffRequiresApproval,
         );
 
+        const effectiveTotalTurns = params.reciprocalLoop
+          ? Math.min(
+              params.reciprocalLoop.totalTurns,
+              Math.max(latestChat.maxHops, 2),
+            )
+          : undefined;
+
         if (queue.length > 0) {
           // If the planned next target matches an explicit MCP handoff_task, enrich it with summary & artifacts
           const matchingStructured = structuredList.find(
             (s) => s.toAgentId === queue[0].member.agentProfileId,
           );
+          const nextIdxAfterQueueHead = hopIndex + 1;
+          const nextRoundTarget =
+            params.reciprocalLoop &&
+            effectiveTotalTurns &&
+            nextIdxAfterQueueHead < effectiveTotalTurns
+              ? params.reciprocalLoop.participants[
+                  nextIdxAfterQueueHead % params.reciprocalLoop.participants.length
+                ]?.profile?.name
+              : undefined;
           queue[0].handoffFrom = {
             fromAgentId: freshMember.agentProfileId,
             fromAgentName: freshMember.profile.name,
@@ -1499,6 +1682,15 @@ export class ChatOrchestrator {
             nextPrompt: matchingStructured?.nextPrompt,
             artifactIds: matchingStructured?.artifactIds || [],
             originalUserRequest: params.originalUserRequest,
+            ...(params.reciprocalLoop && effectiveTotalTurns
+              ? {
+                  roundInfo: {
+                    currentTurn: hopIndex + 1,
+                    totalTurns: effectiveTotalTurns,
+                    nextTargetName: nextRoundTarget,
+                  },
+                }
+              : {}),
           };
         } else if (structuredList.length > 0) {
           for (const item of structuredList) {
@@ -1520,6 +1712,61 @@ export class ChatOrchestrator {
                 artifactIds: item.artifactIds,
                 originalUserRequest: params.originalUserRequest,
               },
+            });
+          }
+        } else if (params.reciprocalLoop && effectiveTotalTurns) {
+          if (hopIndex < effectiveTotalTurns) {
+            const participants = params.reciprocalLoop.participants;
+            const rawNext =
+              participants[hopIndex % participants.length] || participants[0];
+            const nextMember =
+              latestChat.members.find(
+                (m) => m.agentProfileId === rawNext.agentProfileId,
+              ) || rawNext;
+            if (nextMember && nextMember.agentProfileId !== freshMember.agentProfileId) {
+              const afterNextName =
+                hopIndex + 1 < effectiveTotalTurns
+                  ? participants[(hopIndex + 1) % participants.length]?.profile
+                      ?.name
+                  : undefined;
+              queue.push({
+                member: nextMember,
+                handoffFrom: {
+                  fromAgentId: freshMember.agentProfileId,
+                  fromAgentName: freshMember.profile.name,
+                  fromRunId: runId,
+                  fromRequiresApproval: senderRequiresApproval,
+                  fromText: outcome.finalText,
+                  fromMessageId: outcome.message?.id,
+                  summary:
+                    outcome.finalText.trim().slice(0, 120) ||
+                    `第 ${hopIndex} 轮互答交接`,
+                  artifactIds: [],
+                  originalUserRequest: params.originalUserRequest,
+                  roundInfo: {
+                    currentTurn: hopIndex + 1,
+                    totalTurns: effectiveTotalTurns,
+                    nextTargetName: afterNextName,
+                  },
+                },
+              });
+            }
+          } else {
+            const doneMsg = this.repos.messages.create({
+              chatId: latestChat.id,
+              senderType: 'system',
+              blocks: [
+                {
+                  type: 'text',
+                  text: `多轮互答接力已完成（共 ${hopIndex} 轮）。如需继续，可直接回复或调整右侧「最大自动接力轮次」。`,
+                },
+              ],
+              status: 'done',
+            });
+            this.emit({
+              type: 'message_created',
+              chatId: latestChat.id,
+              message: doneMsg,
             });
           }
         } else {
@@ -1749,7 +1996,16 @@ export class ChatOrchestrator {
         dataDir: this.dataDir,
       });
 
+      const supportsAgentHubMcp =
+        effectiveProfile.providerType !== 'desktop_bridge' &&
+        effectiveProfile.providerType !== 'doubao_cli' &&
+        !(
+          effectiveProfile.providerType === 'gemini' &&
+          effectiveProfile.config.authMode === 'cli'
+        );
+
       const allowSelfMount =
+        supportsAgentHubMcp &&
         effectiveProfile.config.allowSelfMountPlugins !== false;
       const mountedIds = new Set<string>([
         ...resolvedPlugins.mcpServers.map((s) => s.pluginId),
@@ -1785,6 +2041,20 @@ export class ChatOrchestrator {
       const selfMountCatalog = skipRepeatedCatalog ? [] : rawCatalog;
       this.lastCatalogHashBySession.set(catalogSessionKey, catalogHash);
 
+      const sessionInterruptKey = `${chat.id}:${effectiveProfile.id}`;
+      const hadPendingInterrupt =
+        this.pendingInterruptNoticeBySession.delete(sessionInterruptKey);
+      const lastOwnMsg = [...chatMessages]
+        .reverse()
+        .find(
+          (m) =>
+            m.id !== assistantMsg.id &&
+            m.senderType === 'agent' &&
+            m.senderAgentId === effectiveProfile.id,
+        );
+      const previousTurnAborted =
+        hadPendingInterrupt || lastOwnMsg?.status === 'aborted';
+
       const { prompt, history } = buildAgentPromptAndHistory({
         chat: freshChat,
         member: freshMember,
@@ -1797,9 +2067,11 @@ export class ChatOrchestrator {
         handoffContext,
         pipelineNextTargetNames,
         selfMountCatalog,
+        previousTurnAborted,
       });
 
       const shouldInjectAgentHub =
+        supportsAgentHubMcp &&
         Boolean(this.agentHubBaseUrl) &&
         (freshChat.type === 'group' ||
           (allowSelfMount && allMountablePlugins.length > 0));
@@ -1957,6 +2229,15 @@ export class ChatOrchestrator {
           }
         }
         flushPersist('aborted');
+        this.lastInterruptedAgentByChat.set(chat.id, agentProfile.id);
+        this.pendingInterruptNoticeBySession.add(
+          `${chat.id}:${agentProfile.id}`,
+        );
+        this.repos.chats.setMemberLastSeenMessageId(
+          chat.id,
+          agentProfile.id,
+          userMessage.id,
+        );
         this.emit({
           type: 'run_aborted',
           runId,

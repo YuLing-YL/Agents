@@ -3,18 +3,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  checkAllCliAuthStatuses,
+  parseDoubaoAuthStatus,
+  parseDoubaoServiceStatus,
+} from './auth-status.js';
+import {
   GROUPED_DEFAULT_AGY_MODELS,
+  isWeAgentHubToolCall,
 } from './antigravity/acp-adapter.js';
-import { parseClaudeEventLine } from './claude/claude-adapter.js';
+import {
+  buildClaudeAllowedTools,
+  buildClaudeArgs,
+  parseClaudeEventLine,
+} from './claude/claude-adapter.js';
 import { runDetachedCliProcess } from './cli-process.js';
 import {
   buildCodexExecArgs,
+  isCodexStaleSessionError,
   listCodexCachedModels,
   parseCodexEventLine,
 } from './codex/codex-adapter.js';
 import {
+  buildDshMcpPatchYaml,
   buildDshModelPatchYaml,
   listDeepSeekHarnessModels,
+  mapTierToDshFlags,
   parseDshEventLine,
   parseDshPatchModels,
   resolveDshDefaultProvider,
@@ -22,11 +35,20 @@ import {
 import { scanLocalAiSoftware } from './discovery.js';
 import {
   buildDoubaoExecArgs,
+  classifyDoubaoFailure,
+  DoubaoCliAdapter,
+  isDoubaoStaleSessionError,
   parseDoubaoEventLine,
   parseDoubaoModelListOutput,
   resolveDoubaoCliPath,
 } from './doubao/doubao-cli-adapter.js';
 import {
+  buildGeminiCliArgs,
+  sanitizeGeminiToolName,
+} from './gemini/gemini-adapter.js';
+import {
+  buildWorkBuddyAllowedTools,
+  buildWorkBuddyArgs,
   buildWorkBuddyEnv,
   isWorkBuddyStaleSessionError,
   parseWorkBuddyEventLine,
@@ -613,5 +635,640 @@ describe('local AI discovery, dynamic models & NDJSON parsers', () => {
         (e) => e.type === 'session_bound' && e.externalSessionId === 'fresh-sess-2',
       ),
     ).toBe(true);
+  });
+
+  it('parses Doubao service/auth status, classifies network timeout vs logged out, and scans CLI auth offline', async () => {
+    expect(
+      parseDoubaoServiceStatus(
+        '服务任务状态：未开启\n没有通过 --service-start 启动的服务任务。',
+        '',
+      ),
+    ).toBe(false);
+    expect(
+      parseDoubaoServiceStatus('服务任务状态：运行中 pid=12345', ''),
+    ).toBe(true);
+
+    expect(
+      parseDoubaoAuthStatus({
+        stdout: '已登录：测试账号',
+        stderr: '',
+        exitCode: 0,
+        hasLocalSession: true,
+        serviceRunning: true,
+      }),
+    ).toMatchObject({
+      providerType: 'doubao_cli',
+      state: 'logged_in',
+      serviceRunning: true,
+      accountHint: '已登录：测试账号',
+    });
+
+    expect(
+      parseDoubaoAuthStatus({
+        stdout: '',
+        stderr: 'auth_unavailable: 无法连接身份验证服务，请检查网络后重试',
+        exitCode: 3,
+        hasLocalSession: true,
+      }),
+    ).toMatchObject({
+      providerType: 'doubao_cli',
+      state: 'network_error',
+      hasLocalSession: true,
+    });
+
+    expect(
+      parseDoubaoAuthStatus({
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        timedOut: true,
+        hasLocalSession: false,
+      }).state,
+    ).toBe('network_error');
+
+    expect(
+      parseDoubaoAuthStatus({
+        stdout: '',
+        stderr: '当前未登录，请先执行 doubao login',
+        exitCode: 1,
+        hasLocalSession: false,
+      }).state,
+    ).toBe('logged_out');
+
+    expect(
+      classifyDoubaoFailure(
+        'auth_unavailable: 无法连接身份验证服务，请检查网络后重试',
+      ),
+    ).toBe('network_auth_timeout');
+    expect(classifyDoubaoFailure('请先执行 doubao login')).toBe('not_logged_in');
+    expect(classifyDoubaoFailure('unknown internal error')).toBe('other');
+
+    const appsDir = makeTempDir('weagent-auth-apps-');
+    const homeDir = makeTempDir('weagent-auth-home-');
+
+    const doubaoBin = path.join(homeDir, '.npm-global/bin/doubao');
+    fs.mkdirSync(path.dirname(doubaoBin), { recursive: true });
+    fs.writeFileSync(doubaoBin, '#!/bin/sh\necho "2.40.2"\n', { mode: 0o755 });
+
+    const doubaoAccount = path.join(
+      homeDir,
+      'Library/Application Support/doubao_cli/doubao-cli-pc-login/account',
+    );
+    fs.mkdirSync(path.dirname(doubaoAccount), { recursive: true });
+    fs.writeFileSync(doubaoAccount, 'account-stub');
+
+    const codexBin = path.join(
+      appsDir,
+      'ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+    );
+    fs.mkdirSync(path.dirname(codexBin), { recursive: true });
+    fs.writeFileSync(codexBin, '#!/bin/sh\necho "0.1.0"\n', { mode: 0o755 });
+    const codexAuth = path.join(homeDir, '.codex/auth.json');
+    fs.mkdirSync(path.dirname(codexAuth), { recursive: true });
+    fs.writeFileSync(codexAuth, '{}');
+
+    const items = await checkAllCliAuthStatuses({
+      homeDir,
+      applicationsDir: appsDir,
+      skipNetworkProbes: true,
+      isolatedScan: true,
+    });
+
+    expect(items.find((i) => i.providerType === 'doubao_cli')).toMatchObject({
+      installed: true,
+      state: 'logged_in',
+      hasLocalSession: true,
+    });
+    expect(items.find((i) => i.providerType === 'codex')).toMatchObject({
+      installed: true,
+      state: 'logged_in',
+      hasLocalSession: true,
+    });
+  });
+
+  it('builds WorkBuddy and Claude MCP --allowedTools args safely around variadic flags', () => {
+    const mcpServers = [
+      {
+        pluginId: 'builtin_agent_hub',
+        name: 'agent-hub',
+        trustPolicy: 'always_allow' as const,
+        transport: 'http' as const,
+        url: 'http://127.0.0.1:4789/mcp/agent-hub?chatId=c1&agentId=a1',
+      },
+      {
+        pluginId: 'custom_1',
+        name: 'custom',
+        trustPolicy: 'always_ask' as const,
+        transport: 'stdio' as const,
+        command: 'node',
+        args: ['srv.js'],
+      },
+    ];
+
+    const wbAllowed = buildWorkBuddyAllowedTools(mcpServers);
+    expect(wbAllowed).toEqual([
+      'ToolSearch',
+      'DeferExecuteTool',
+      'mcp__agent-hub',
+      'mcp__agent-hub__*',
+      'mcp__agent_hub',
+      'mcp__agent_hub__*',
+      'mcp__custom',
+      'mcp__custom__*',
+    ]);
+    expect(buildWorkBuddyAllowedTools([])).toEqual([]);
+
+    const wbArgs = buildWorkBuddyArgs({
+      prefixArgs: ['/path/to/codebuddy-lite-wb.mjs'],
+      permMode: 'acceptEdits',
+      cwd: '/tmp/ws',
+      tmpMcpPath: '/tmp/mcp.json',
+      mcpServers,
+      prompt: 'test prompt',
+    });
+    const addDirIdx = wbArgs.indexOf('--add-dir');
+    const outFmtIdx = wbArgs.indexOf('--output-format');
+    const allowedIdx = wbArgs.indexOf('--allowedTools');
+    const mcpCfgIdx = wbArgs.indexOf('--mcp-config');
+    expect(addDirIdx).toBeGreaterThan(-1);
+    expect(addDirIdx).toBeLessThan(outFmtIdx);
+    expect(allowedIdx).toBeGreaterThan(-1);
+    expect(wbArgs.slice(allowedIdx + 1, mcpCfgIdx)).toEqual(wbAllowed);
+    expect(mcpCfgIdx).toBe(allowedIdx + 1 + wbAllowed.length);
+    expect(wbArgs[wbArgs.length - 1]).toBe('test prompt');
+
+    const wbNoMcpArgs = buildWorkBuddyArgs({
+      prefixArgs: [],
+      permMode: 'acceptEdits',
+      cwd: '/tmp/ws',
+      mcpServers: [],
+      prompt: 'plain prompt',
+    });
+    expect(wbNoMcpArgs).not.toContain('--allowedTools');
+    expect(wbNoMcpArgs).not.toContain('--mcp-config');
+    expect(wbNoMcpArgs.indexOf('--add-dir')).toBeLessThan(
+      wbNoMcpArgs.indexOf('--output-format'),
+    );
+    expect(wbNoMcpArgs[wbNoMcpArgs.length - 1]).toBe('plain prompt');
+
+    const ccAllowed = buildClaudeAllowedTools([mcpServers[0]!]);
+    expect(ccAllowed).toEqual([
+      'ToolSearch',
+      'DeferExecuteTool',
+      'mcp__agent-hub',
+      'mcp__agent-hub__*',
+      'mcp__agent_hub',
+      'mcp__agent_hub__*',
+    ]);
+    const ccArgs = buildClaudeArgs({
+      permMode: 'acceptEdits',
+      prompt: 'cc prompt',
+      tmpMcpPath: '/tmp/cc-mcp.json',
+      mcpServers: [mcpServers[0]!],
+    });
+    const ccAllowedIdx = ccArgs.indexOf('--allowedTools');
+    const ccMcpIdx = ccArgs.indexOf('--mcp-config');
+    expect(ccAllowedIdx).toBeGreaterThan(-1);
+    expect(ccArgs.slice(ccAllowedIdx + 1, ccMcpIdx)).toEqual(ccAllowed);
+    expect(ccMcpIdx).toBe(ccAllowedIdx + 1 + ccAllowed.length);
+  });
+
+  it('parses Doubao tool_result events inside user messages and standalone tool_result lines', () => {
+    const userWithToolResults = parseDoubaoEventLine(
+      JSON.stringify({
+        type: 'user',
+        session_id: 'db-sess-1',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tc_1',
+              content: 'ok output',
+            },
+            {
+              type: 'tool_result',
+              tool_use_id: 'tc_2',
+              is_error: true,
+              content: 'boom',
+            },
+          ],
+        },
+      }),
+    );
+    expect(userWithToolResults?.toolEnds).toEqual([
+      { toolCallId: 'tc_1', status: 'completed', output: 'ok output' },
+      { toolCallId: 'tc_2', status: 'failed', output: 'boom' },
+    ]);
+    expect(userWithToolResults?.toolEnd).toEqual({
+      toolCallId: 'tc_1',
+      status: 'completed',
+      output: 'ok output',
+    });
+
+    const userPlainText = parseDoubaoEventLine(
+      JSON.stringify({
+        type: 'user',
+        message: { content: [{ type: 'text', text: 'echo' }] },
+      }),
+    );
+    expect(userPlainText).toEqual({ ignore: true });
+
+    const directToolResult = parseDoubaoEventLine(
+      JSON.stringify({
+        type: 'tool_result',
+        tool_use_id: 'tc_direct',
+        content: 'done',
+      }),
+    );
+    expect(directToolResult?.toolEnd).toEqual({
+      toolCallId: 'tc_direct',
+      status: 'completed',
+      output: 'done',
+    });
+
+    expect(isDoubaoStaleSessionError('No conversation found with session ID')).toBe(true);
+    expect(isDoubaoStaleSessionError('会话不存在或已过期')).toBe(true);
+  });
+
+  it('auto-restarts Doubao service on first-event watchdog timeout and recovers on retry', async () => {
+    const tmpDir = makeTempDir('weagent-db-watchdog-');
+    const countFile = path.join(tmpDir, 'count.txt');
+    const jsPath = path.join(tmpDir, 'fake-doubao.mjs');
+    const binPath = path.join(tmpDir, 'doubao');
+
+    fs.writeFileSync(
+      jsPath,
+      [
+        'import fs from "node:fs";',
+        `const countFile = ${JSON.stringify(countFile)};`,
+        'const n = fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) + 1 : 1;',
+        'fs.writeFileSync(countFile, String(n));',
+        'process.stdin.resume();',
+        'if (n === 1) {',
+        '  setTimeout(() => {}, 5000);',
+        '} else {',
+        '  console.log(JSON.stringify({ type: "system", session_id: "db-recovered-1" }));',
+        '  console.log(JSON.stringify({ type: "result", is_error: false, result: "豆包恢复正常回复" }));',
+        '  process.exit(0);',
+        '}',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      binPath,
+      `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    let restartCalls = 0;
+    const adapter = new DoubaoCliAdapter({
+      firstEventTimeoutMs: 800,
+      restartService: async () => {
+        restartCalls += 1;
+        return { running: true, restarted: true, message: 'restarted' };
+      },
+    });
+
+    const emitted: Array<{ type: string; externalSessionId?: string; delta?: string }> = [];
+    const res = await adapter.runTurn({
+      runId: 'run_db_1',
+      chatId: 'chat_1',
+      messageId: 'msg_db_1',
+      agentProfile: {
+        id: 'agent_db',
+        name: 'Doubao',
+        avatar: 'DB',
+        kind: 'agent',
+        providerType: 'doubao_cli',
+        modelId: '9',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk',
+        handoffRequiresApproval: false,
+        config: { cliPath: binPath, reasoningEffort: 'medium' },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk',
+      cwd: tmpDir,
+      externalSessionId: null,
+      prompt: 'hi',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+      signal: new AbortController().signal,
+      emit: (ev) => {
+        emitted.push(ev as { type: string; externalSessionId?: string; delta?: string });
+      },
+      requestApproval: async () => 'approved',
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+
+    expect(restartCalls).toBe(1);
+    expect(res.finalText).toBe('豆包恢复正常回复');
+    expect(res.externalSessionId).toBe('db-recovered-1');
+    expect(
+      emitted.some(
+        (e) => e.type === 'session_bound' && e.externalSessionId === 'db-recovered-1',
+      ),
+    ).toBe(true);
+  });
+
+  it('fails cleanly when Doubao stalls on both initial and restarted attempts', async () => {
+    const tmpDir = makeTempDir('weagent-db-hang-');
+    const jsPath = path.join(tmpDir, 'hang-doubao.mjs');
+    const binPath = path.join(tmpDir, 'doubao');
+
+    fs.writeFileSync(
+      jsPath,
+      ['process.stdin.resume();', 'setTimeout(() => {}, 5000);'].join('\n'),
+    );
+    fs.writeFileSync(
+      binPath,
+      `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    let restartCalls = 0;
+    const adapter = new DoubaoCliAdapter({
+      firstEventTimeoutMs: 150,
+      restartService: async () => {
+        restartCalls += 1;
+        return { running: true, restarted: true, message: 'restarted' };
+      },
+    });
+
+    await expect(
+      adapter.runTurn({
+        runId: 'run_db_hang',
+        chatId: 'chat_1',
+        messageId: 'msg_db_hang',
+        agentProfile: {
+          id: 'agent_db',
+          name: 'Doubao',
+          avatar: 'DB',
+          kind: 'agent',
+          providerType: 'doubao_cli',
+          modelId: '9',
+          systemPrompt: '',
+          permissionTier: 'ask_high_risk',
+          handoffRequiresApproval: false,
+          config: { cliPath: binPath },
+          createdAt: 0,
+        },
+        effectiveTier: 'ask_high_risk',
+        cwd: tmpDir,
+        externalSessionId: null,
+        prompt: 'hi',
+        history: [],
+        apiKey: null,
+        resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+        signal: new AbortController().signal,
+        emit: () => {},
+        requestApproval: async () => 'approved',
+        requestExternalHandoff: async () => ({ action: 'complete' }),
+      }),
+    ).rejects.toThrow(/长时间无响应/);
+
+    expect(restartCalls).toBe(1);
+  });
+
+  it('drops stale --resume session ID and retries when Doubao reports missing conversation', async () => {
+    const tmpDir = makeTempDir('weagent-db-stale-');
+    const jsPath = path.join(tmpDir, 'stale-doubao.mjs');
+    const binPath = path.join(tmpDir, 'doubao');
+
+    fs.writeFileSync(
+      jsPath,
+      [
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--resume")) {',
+        '  console.error("No conversation found with session ID");',
+        '  process.exit(1);',
+        '} else {',
+        '  console.log(JSON.stringify({ type: "system", session_id: "db-fresh-2" }));',
+        '  console.log(JSON.stringify({ type: "result", is_error: false, result: "fresh doubao ok" }));',
+        '  process.exit(0);',
+        '}',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      binPath,
+      `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const adapter = new DoubaoCliAdapter({ firstEventTimeoutMs: 5000 });
+    const res = await adapter.runTurn({
+      runId: 'run_db_stale',
+      chatId: 'chat_1',
+      messageId: 'msg_db_stale',
+      agentProfile: {
+        id: 'agent_db',
+        name: 'Doubao',
+        avatar: 'DB',
+        kind: 'agent',
+        providerType: 'doubao_cli',
+        modelId: '9',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk',
+        handoffRequiresApproval: false,
+        config: { cliPath: binPath },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk',
+      cwd: tmpDir,
+      externalSessionId: 'stale-db-sess-1',
+      prompt: 'hi',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' } as never,
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async () => 'approved',
+      requestExternalHandoff: async () => ({ action: 'complete' }),
+    });
+
+    expect(res.finalText).toBe('fresh doubao ok');
+    expect(res.externalSessionId).toBe('db-fresh-2');
+  });
+
+  it('builds DSH MCP patch YAML, maps non-interactive approval policy, and parses tool_use_id', () => {
+    expect(buildDshMcpPatchYaml([])).toBe('');
+    const yaml = buildDshMcpPatchYaml([
+      {
+        pluginId: 'builtin_agent_hub',
+        name: 'agent-hub',
+        trustPolicy: 'always_allow',
+        transport: 'http',
+        url: 'http://127.0.0.1:4789/mcp/agent-hub?chatId=c1&agentId=a1',
+        headers: { 'x-test': '1' },
+      },
+      {
+        pluginId: 'ext_stdio',
+        name: 'my.tool',
+        trustPolicy: 'always_ask',
+        transport: 'stdio',
+        command: 'node',
+        args: ['server.js'],
+        env: { FOO: 'bar' },
+      },
+    ]);
+    expect(yaml).toContain("name: '@deepseek-ai/dsh-mcp-client'");
+    expect(yaml).toContain('serverName: "agent-hub"');
+    expect(yaml).toContain('toolLoading: "eager"');
+    expect(yaml).toContain('transport: "streamable-http"');
+    expect(yaml).toContain(
+      'url: "http://127.0.0.1:4789/mcp/agent-hub?chatId=c1&agentId=a1"',
+    );
+    expect(yaml).toContain('serverName: "my_tool"');
+    expect(yaml).toContain('transport: "stdio"');
+    expect(yaml).toContain('command: "node"');
+
+    for (const tier of [
+      'read_only',
+      'ask_all_writes',
+      'ask_high_risk',
+      'full_auto',
+    ] as const) {
+      expect(mapTierToDshFlags(tier).approvalPolicy).toBe('never');
+    }
+
+    const parsed = parseDshEventLine(
+      JSON.stringify({
+        type: 'tool_result',
+        tool_use_id: 'dsh_tc_1',
+        content: 'dsh ok',
+      }),
+    );
+    expect(parsed?.toolEnd).toEqual({
+      toolCallId: 'dsh_tc_1',
+      status: 'completed',
+      output: 'dsh ok',
+    });
+  });
+
+  it('configures Codex headless approval_policy="never", drops stale resume, and parses mcp_tool_call', () => {
+    const baseCtx = {
+      runId: 'run_cx',
+      chatId: 'chat_1',
+      messageId: 'msg_1',
+      agentProfile: {
+        id: 'agent_cx',
+        name: 'Codex',
+        avatar: 'CX',
+        kind: 'agent' as const,
+        providerType: 'codex' as const,
+        modelId: 'gpt-5-codex',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk' as const,
+        handoffRequiresApproval: false,
+        config: { reasoningEffort: 'medium' as const },
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk' as const,
+      cwd: '/tmp',
+      externalSessionId: 'stale-cx-1',
+      prompt: 'hi',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' },
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async () => 'approved' as const,
+      requestExternalHandoff: async () => ({ action: 'complete' as const }),
+    };
+
+    const resumeArgs = buildCodexExecArgs(baseCtx);
+    expect(resumeArgs.slice(0, 3)).toEqual(['exec', 'resume', 'stale-cx-1']);
+    expect(resumeArgs).toContain('approval_policy="never"');
+
+    const freshArgs = buildCodexExecArgs(baseCtx, null);
+    expect(freshArgs[1]).toBe('--json');
+    expect(freshArgs).not.toContain('resume');
+    expect(freshArgs).toContain('approval_policy="never"');
+
+    const mcpParsed = parseCodexEventLine(
+      JSON.stringify({
+        type: 'item.completed',
+        item: {
+          id: 'item_9',
+          type: 'mcp_tool_call',
+          server: 'agent-hub',
+          tool: 'mount_plugin',
+          status: 'completed',
+          arguments: { pluginIdOrName: 'pdf' },
+          result: { ok: true },
+        },
+      }),
+    );
+    expect(mcpParsed?.toolEnd).toMatchObject({
+      toolCallId: 'item_9',
+      title: 'agent-hub:mount_plugin',
+      kind: 'mcp_tool',
+      status: 'completed',
+    });
+
+    expect(isCodexStaleSessionError('thread_id not found')).toBe(true);
+  });
+
+  it('auto-approves agent-hub tool calls in Antigravity ACP and prepares Gemini tool/CLI args', () => {
+    expect(isWeAgentHubToolCall('mcp', 'agent-hub:list_available_plugins')).toBe(true);
+    expect(isWeAgentHubToolCall('tool', 'mount_plugin')).toBe(true);
+    expect(isWeAgentHubToolCall('tool', 'call_mounted_mcp_tool')).toBe(true);
+    expect(isWeAgentHubToolCall('execute', 'bash')).toBe(false);
+    expect(isWeAgentHubToolCall('edit', 'write_file')).toBe(false);
+
+    const used = new Set<string>();
+    expect(sanitizeGeminiToolName('agent-hub', 'list_available_plugins', used)).toBe(
+      'agent-hub__list_available_plugins',
+    );
+    const numPrefixed = sanitizeGeminiToolName('123-srv', 'run', used);
+    expect(numPrefixed).toBe('mcp_123-srv__run');
+    expect(numPrefixed.length).toBeLessThanOrEqual(64);
+
+    const baseGeminiCtx = {
+      runId: 'run_gem',
+      chatId: 'chat_1',
+      messageId: 'msg_1',
+      agentProfile: {
+        id: 'agent_gem',
+        name: 'Gemini',
+        avatar: 'GM',
+        kind: 'agent' as const,
+        providerType: 'gemini' as const,
+        modelId: 'gemini-2.5-pro',
+        systemPrompt: '',
+        permissionTier: 'ask_high_risk' as const,
+        handoffRequiresApproval: false,
+        config: {},
+        createdAt: 0,
+      },
+      effectiveTier: 'ask_high_risk' as const,
+      cwd: '/tmp',
+      externalSessionId: null,
+      prompt: 'hi',
+      history: [],
+      apiKey: null,
+      resolvedPlugins: { mcpServers: [], skills: [], skillsPromptAppend: '', fingerprint: 'none' },
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestApproval: async () => 'approved' as const,
+      requestExternalHandoff: async () => ({ action: 'complete' as const }),
+    };
+
+    expect(buildGeminiCliArgs(baseGeminiCtx, 'hello')).toEqual([
+      '-p',
+      'hello',
+      '--output-format',
+      'stream-json',
+      '--approval-mode',
+      'auto_edit',
+      '-m',
+      'gemini-2.5-pro',
+    ]);
+    expect(
+      buildGeminiCliArgs({ ...baseGeminiCtx, effectiveTier: 'read_only' }, 'hello'),
+    ).toContain('plan');
+    expect(
+      buildGeminiCliArgs({ ...baseGeminiCtx, effectiveTier: 'full_auto' }, 'hello'),
+    ).toContain('yolo');
   });
 });

@@ -23,7 +23,7 @@ export function ToolCallCard({ block }: { block: ToolCallBlock }) {
 
   return (
     <div
-      className="my-1.5 rounded-md border text-xs overflow-hidden"
+      className="my-1.5 w-full min-w-0 max-w-full rounded-md border text-xs overflow-hidden"
       style={{
         background: 'var(--bg-subtle)',
         borderColor: 'var(--border-color)',

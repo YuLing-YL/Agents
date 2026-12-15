@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentProfile } from '@weagent/shared';
+import type { AgentProfile, CliAuthStatusItem } from '@weagent/shared';
 import { DesktopBridgeAdapter, type AgentAdapter } from '@weagent/adapters';
 import { createDaemonServer, type DaemonServerInstance } from '../src/server.js';
 
@@ -328,5 +328,87 @@ describe('Local AI Discovery & Desktop Bridge E2E', () => {
     const runB = observedProfiles.find((p) => p.modelId === 'gpt-5-codex');
     expect(runA?.config.reasoningEffort).toBe('xhigh');
     expect(runB?.config.reasoningEffort).toBe('low');
+  }, 15000);
+
+  it('auto-warms up CLI auth status on startup and broadcasts updates over WebSocket on refresh', async () => {
+    const dataDir = makeTempDir('weagent-auth-data-');
+    process.env.WEAGENT_DATA_DIR = dataDir;
+
+    let callCount = 0;
+    const mockCheck = async (opts?: { warmupServices?: boolean }): Promise<CliAuthStatusItem[]> => {
+      callCount += 1;
+      expect(opts?.warmupServices).toBe(true);
+      return [
+        {
+          providerType: 'doubao_cli',
+          name: '豆包 CLI',
+          installed: true,
+          state: callCount === 1 ? 'logged_in' : 'network_error',
+          hasLocalSession: true,
+          serviceRunning: true,
+          message:
+            callCount === 1
+              ? '已登录且常驻后台服务运行中'
+              : '本机已保存登录态，但认证超时',
+          checkedAt: Date.now(),
+        },
+      ];
+    };
+
+    const daemon = await createDaemonServer({
+      dataDir,
+      skipSeed: true,
+      skipStartupAuthWarmup: false,
+      checkCliAuthStatuses: mockCheck,
+    });
+    daemons.push(daemon);
+    const addr = await daemon.start(0, '127.0.0.1');
+
+    await waitFor(async () => {
+      const snap = await fetch(`${addr}/api/auth/status`).then((r) => r.json());
+      return !snap.checking && snap.items.length === 1;
+    });
+
+    expect(callCount).toBe(1);
+    const initialSnap = await fetch(`${addr}/api/auth/status`).then((r) => r.json());
+    expect(initialSnap.items[0]).toMatchObject({
+      providerType: 'doubao_cli',
+      state: 'logged_in',
+      serviceRunning: true,
+    });
+
+    const wsUrl = addr.replace(/^http/, 'ws') + '/ws';
+    const ws = new WebSocket(wsUrl);
+    const receivedEvents: Array<{ type: string; checking?: boolean; items?: CliAuthStatusItem[] }> = [];
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => resolve(), { once: true });
+      ws.addEventListener('error', () => reject(new Error('WS error')), { once: true });
+    });
+    ws.addEventListener('message', (ev) => {
+      try {
+        receivedEvents.push(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore
+      }
+    });
+
+    const refreshed = await fetch(`${addr}/api/auth/status/refresh`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ warmupServices: true }),
+    }).then((r) => r.json());
+
+    expect(callCount).toBe(2);
+    expect(refreshed.items[0].state).toBe('network_error');
+
+    await waitFor(() =>
+      receivedEvents.some(
+        (e) =>
+          e.type === 'cli_auth_updated' &&
+          e.checking === false &&
+          e.items?.[0]?.state === 'network_error',
+      ),
+    );
+    ws.close();
   }, 15000);
 });

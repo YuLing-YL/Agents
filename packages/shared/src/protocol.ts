@@ -3,6 +3,7 @@ import type {
   AgentKind,
   ArtifactType,
   ChatType,
+  CliAuthStatusItem,
   ConcurrencyMode,
   DiscoveredSoftware,
   MemberPluginOverrides,
@@ -112,6 +113,7 @@ export interface SendMessageRequest {
   mentionedAgentIds?: string[];
   quotedArtifactIds?: string[];
   replyToId?: string;
+  dispatchMode?: 'sequential' | 'parallel';
 }
 
 export interface ForwardMessageRequest {
@@ -183,12 +185,23 @@ export interface HealthResponse {
   dataDir: string;
   uptimeSeconds: number;
   activeRuns: number;
+  activeRunsByChat?: Record<string, string[]>;
   providers: AdapterHealth[];
 }
 
 export interface DiscoveryResponse {
   scannedAt: number;
   items: DiscoveredSoftware[];
+}
+
+export interface CliAuthStatusResponse {
+  checkedAt: number;
+  checking: boolean;
+  items: CliAuthStatusItem[];
+}
+
+export interface RefreshCliAuthRequest {
+  warmupServices?: boolean;
 }
 
 export interface ResolveExternalHandoffRequest {

@@ -1,6 +1,7 @@
 export * from './base.js';
 export * from './cli-process.js';
 export * from './discovery.js';
+export * from './auth-status.js';
 export * from './antigravity/acp-adapter.js';
 export * from './workbuddy/workbuddy-adapter.js';
 export * from './deepseek-harness/dsh-adapter.js';

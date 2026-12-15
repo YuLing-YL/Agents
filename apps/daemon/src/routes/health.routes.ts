@@ -42,6 +42,7 @@ export async function registerHealthRoutes(
       dataDir: ctx.dataDir,
       uptimeSeconds: Math.floor((Date.now() - ctx.startedAt) / 1000),
       activeRuns: ctx.orchestrator.getActiveRunCount(),
+      activeRunsByChat: ctx.orchestrator.getActiveRunIdsByChat(),
       providers: cachedProviders,
     };
   });

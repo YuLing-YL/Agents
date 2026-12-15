@@ -8,6 +8,7 @@ import type {
   PermissionTier,
   ProviderModelOption,
   ReasoningEffort,
+  ResolvedMcpServer,
   ToolCallBlock,
 } from '@weagent/shared';
 import type {
@@ -227,6 +228,72 @@ export function buildWorkBuddyEnv(
   return { ...baseEnv };
 }
 
+export function buildWorkBuddyAllowedTools(
+  mcpServers: ResolvedMcpServer[],
+): string[] {
+  if (mcpServers.length === 0) return [];
+  const allowed = new Set<string>(['ToolSearch', 'DeferExecuteTool']);
+  for (const s of mcpServers) {
+    allowed.add(`mcp__${s.name}`);
+    allowed.add(`mcp__${s.name}__*`);
+    const normalized = s.name.replace(/[^a-zA-Z0-9_]/g, '_');
+    if (normalized !== s.name) {
+      allowed.add(`mcp__${normalized}`);
+      allowed.add(`mcp__${normalized}__*`);
+    }
+  }
+  return Array.from(allowed);
+}
+
+export interface BuildWorkBuddyArgsOptions {
+  prefixArgs: string[];
+  permMode: string;
+  cwd?: string;
+  modelId?: string;
+  reasoningEffort?: ReasoningEffort | 'default';
+  resumeSessionId?: string | null;
+  tmpMcpPath?: string | null;
+  mcpServers: ResolvedMcpServer[];
+  prompt: string;
+}
+
+export function buildWorkBuddyArgs(opts: BuildWorkBuddyArgsOptions): string[] {
+  const args: string[] = [...opts.prefixArgs, '-p'];
+
+  // Place --add-dir before --output-format so variadic <directories...> is always terminated.
+  if (opts.cwd) {
+    args.push('--add-dir', opts.cwd);
+  }
+
+  args.push(
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--permission-mode',
+    opts.permMode,
+  );
+
+  if (opts.modelId) {
+    args.push('--model', opts.modelId);
+  }
+  if (opts.reasoningEffort && opts.reasoningEffort !== 'default') {
+    args.push('--effort', opts.reasoningEffort);
+  }
+  if (opts.resumeSessionId) {
+    args.push('--resume', opts.resumeSessionId);
+  }
+  if (opts.tmpMcpPath) {
+    const allowedTools = buildWorkBuddyAllowedTools(opts.mcpServers);
+    if (allowedTools.length > 0) {
+      args.push('--allowedTools', ...allowedTools);
+    }
+    args.push('--mcp-config', opts.tmpMcpPath, '--strict-mcp-config');
+  }
+
+  args.push(opts.prompt);
+  return args;
+}
+
 export class WorkBuddyCliAdapter implements AgentAdapter {
   readonly providerType = 'workbuddy' as const;
   readonly isStatefulSession = true;
@@ -268,33 +335,17 @@ export class WorkBuddyCliAdapter implements AgentAdapter {
     this.activeControllers.set(ctx.runId, linkedCtrl);
 
     const runOnce = async (resumeSessionId: string | null | undefined) => {
-      const args: string[] = [
-        ...prefixArgs,
-        '-p',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--permission-mode',
+      const args = buildWorkBuddyArgs({
+        prefixArgs,
         permMode,
-      ];
-
-      if (ctx.cwd) {
-        args.push('--add-dir', ctx.cwd);
-      }
-      if (ctx.agentProfile.modelId) {
-        args.push('--model', ctx.agentProfile.modelId);
-      }
-      const effort = ctx.agentProfile.config.reasoningEffort;
-      if (effort && effort !== 'default') {
-        args.push('--effort', effort);
-      }
-      if (resumeSessionId) {
-        args.push('--resume', resumeSessionId);
-      }
-      if (tmpMcpPath) {
-        args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
-      }
-      args.push(fullPrompt);
+        cwd: ctx.cwd,
+        modelId: ctx.agentProfile.modelId,
+        reasoningEffort: ctx.agentProfile.config.reasoningEffort,
+        resumeSessionId,
+        tmpMcpPath,
+        mcpServers: ctx.resolvedPlugins.mcpServers,
+        prompt: fullPrompt,
+      });
 
       let sessionId: string | null = resumeSessionId || null;
       let finalText = '';

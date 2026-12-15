@@ -9,6 +9,7 @@ import type {
   PermissionTier,
   ProviderModelOption,
   ReasoningEffort,
+  ResolvedMcpServer,
   ToolCallBlock,
 } from '@weagent/shared';
 import type {
@@ -172,6 +173,63 @@ export function buildDshModelPatchYaml(opts: {
   return lines.join('\n') + '\n';
 }
 
+export function buildDshMcpPatchYaml(servers: ResolvedMcpServer[]): string {
+  if (servers.length === 0) return '';
+  const blocks: string[] = [];
+
+  for (let idx = 0; idx < servers.length; idx += 1) {
+    const s = servers[idx]!;
+    const safeName =
+      s.name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || `mcp_${idx}`;
+
+    if (s.transport === 'http' && s.url) {
+      const lines = [
+        `- id: ${JSON.stringify(`weagent-mcp-${safeName}-${idx}`)}`,
+        `  name: '@deepseek-ai/dsh-mcp-client'`,
+        `  config:`,
+        `    serverName: ${JSON.stringify(safeName)}`,
+        `    toolLoading: "eager"`,
+        `    transport: "streamable-http"`,
+        `    url: ${JSON.stringify(s.url)}`,
+      ];
+      const headerEntries = Object.entries(s.headers || {});
+      if (headerEntries.length > 0) {
+        lines.push(`    headers:`);
+        for (const [k, v] of headerEntries) {
+          lines.push(`      ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
+        }
+      }
+      blocks.push(lines.join('\n'));
+    } else if (s.transport === 'stdio' && s.command) {
+      const lines = [
+        `- id: ${JSON.stringify(`weagent-mcp-${safeName}-${idx}`)}`,
+        `  name: '@deepseek-ai/dsh-mcp-client'`,
+        `  config:`,
+        `    serverName: ${JSON.stringify(safeName)}`,
+        `    toolLoading: "eager"`,
+        `    transport: "stdio"`,
+        `    command: ${JSON.stringify(s.command)}`,
+      ];
+      if (s.args && s.args.length > 0) {
+        lines.push(`    args:`);
+        for (const arg of s.args) {
+          lines.push(`      - ${JSON.stringify(arg)}`);
+        }
+      }
+      const envEntries = Object.entries(s.env || {});
+      if (envEntries.length > 0) {
+        lines.push(`    env:`);
+        for (const [k, v] of envEntries) {
+          lines.push(`      ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
+        }
+      }
+      blocks.push(lines.join('\n'));
+    }
+  }
+
+  return blocks.length > 0 ? blocks.join('\n') + '\n' : '';
+}
+
 export interface ParsedDshEvent {
   sessionId?: string;
   textDelta?: string;
@@ -240,13 +298,13 @@ export function parseDshEventLine(line: string): ParsedDshEvent | null {
   }
 
   if (type === 'tool_result' || type === 'tool_end') {
-    const id = String(obj.toolCallId || obj.id || '');
+    const id = String(obj.toolCallId || obj.tool_use_id || obj.id || '');
     if (!id) return null;
     return {
       toolEnd: {
         toolCallId: id,
         status: obj.error ? 'failed' : 'completed',
-        output: obj.output ?? obj.result ?? obj.error,
+        output: obj.output ?? obj.result ?? obj.content ?? obj.error,
       },
     };
   }
@@ -268,15 +326,16 @@ export function parseDshEventLine(line: string): ParsedDshEvent | null {
   return null;
 }
 
-function mapTierToDshFlags(tier: PermissionTier): {
+export function mapTierToDshFlags(tier: PermissionTier): {
   permissionMode: string;
   approvalPolicy: 'ask' | 'never';
 } {
+  // Headless mode runs without an interactive TTY; approval prompts would hang or fail tool calls.
   switch (tier) {
     case 'read_only':
       return { permissionMode: 'read-only', approvalPolicy: 'never' };
     case 'ask_all_writes':
-      return { permissionMode: 'workspace-write', approvalPolicy: 'ask' };
+      return { permissionMode: 'workspace-write', approvalPolicy: 'never' };
     case 'ask_high_risk':
       return { permissionMode: 'workspace-write', approvalPolicy: 'never' };
     case 'full_auto':
@@ -319,6 +378,7 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
     }
 
     let tmpModelPatch: string | null = null;
+    let tmpMcpPatch: string | null = null;
     const effort = ctx.agentProfile.config.reasoningEffort;
     const hasEffort = Boolean(effort && effort !== 'default');
     const modelId = ctx.agentProfile.modelId?.trim();
@@ -335,6 +395,18 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
       });
       fs.writeFileSync(tmpModelPatch, yamlContent, { mode: 0o600 });
       args.push('--patch', tmpModelPatch);
+    }
+
+    if (ctx.resolvedPlugins.mcpServers.length > 0) {
+      const mcpPatchYaml = buildDshMcpPatchYaml(ctx.resolvedPlugins.mcpServers);
+      if (mcpPatchYaml) {
+        tmpMcpPatch = path.join(
+          os.tmpdir(),
+          `weagent-dsh-mcp-${crypto.randomUUID().slice(0, 8)}.yml`,
+        );
+        fs.writeFileSync(tmpMcpPatch, mcpPatchYaml, { mode: 0o600 });
+        args.push('--patch', tmpMcpPatch);
+      }
     }
 
     args.push('--json');
@@ -491,6 +563,13 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
       if (tmpModelPatch && fs.existsSync(tmpModelPatch)) {
         try {
           fs.unlinkSync(tmpModelPatch);
+        } catch {
+          // ignore
+        }
+      }
+      if (tmpMcpPatch && fs.existsSync(tmpMcpPatch)) {
+        try {
+          fs.unlinkSync(tmpMcpPatch);
         } catch {
           // ignore
         }

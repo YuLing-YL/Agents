@@ -82,6 +82,27 @@ export type DiscoveryCategory =
   | 'ready_desktop_bridge'
   | 'installable_cli';
 
+export type CliAuthState =
+  | 'checking'
+  | 'logged_in'
+  | 'logged_out'
+  | 'network_error'
+  | 'not_installed'
+  | 'unknown';
+
+export interface CliAuthStatusItem {
+  providerType: ProviderType;
+  name: string;
+  installed: boolean;
+  state: CliAuthState;
+  hasLocalSession?: boolean;
+  serviceRunning?: boolean;
+  accountHint?: string;
+  message: string;
+  loginCommand?: string;
+  checkedAt: number;
+}
+
 export type RiskLevel = 'low' | 'medium' | 'high';
 
 export interface Project {

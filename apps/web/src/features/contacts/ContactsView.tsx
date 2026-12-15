@@ -71,6 +71,7 @@ export function ContactsView() {
     refreshChats,
     loadAgentBindings,
     selectChat,
+    cliAuthStatuses,
     pushToast,
   } = useAppStore();
 
@@ -587,6 +588,27 @@ export function ContactsView() {
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {installedReadySoftware.map((item) => {
                     const active = pickedSoftwareId === item.id;
+                    const authItem = cliAuthStatuses.find(
+                      (a) => a.providerType === item.providerType,
+                    );
+                    let authLabel = '全自动 · 免密';
+                    let authColor = '#07c160';
+                    if (authItem) {
+                      if (authItem.state === 'logged_in') {
+                        authLabel = authItem.serviceRunning
+                          ? '已登录 · 常驻'
+                          : '已登录 · 免密';
+                      } else if (authItem.state === 'logged_out') {
+                        authLabel = '未登录';
+                        authColor = '#fa5151';
+                      } else if (authItem.state === 'network_error') {
+                        authLabel = '认证超时';
+                        authColor = '#d97706';
+                      } else if (authItem.state === 'checking') {
+                        authLabel = '检测登录中...';
+                        authColor = '#0284c7';
+                      }
+                    }
                     return (
                       <button
                         key={item.id}
@@ -616,9 +638,9 @@ export function ContactsView() {
                           </div>
                           <div
                             className="text-[10px]"
-                            style={{ color: '#07c160' }}
+                            style={{ color: authColor }}
                           >
-                            全自动 · 免密
+                            {authLabel}
                           </div>
                         </div>
                       </button>

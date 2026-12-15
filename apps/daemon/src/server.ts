@@ -1,7 +1,11 @@
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { AdapterRegistry, type AgentAdapter } from '@weagent/adapters';
+import {
+  AdapterRegistry,
+  checkAllCliAuthStatuses,
+  type AgentAdapter,
+} from '@weagent/adapters';
 import { McpProxyManager } from '@weagent/mcp-hub';
 import { ChatOrchestrator } from '@weagent/orchestrator';
 import type { ProviderType, UnifiedEvent } from '@weagent/shared';
@@ -15,6 +19,7 @@ import type { DaemonContext } from './context.js';
 import { registerAgentRoutes } from './routes/agents.routes.js';
 import { registerApprovalRoutes } from './routes/approvals.routes.js';
 import { registerArtifactRoutes } from './routes/artifacts.routes.js';
+import { registerAuthStatusRoutes } from './routes/auth-status.routes.js';
 import { registerChatRoutes } from './routes/chats.routes.js';
 import { registerDiscoveryRoutes } from './routes/discovery.routes.js';
 import { registerHandoffRoutes } from './routes/handoffs.routes.js';
@@ -29,6 +34,8 @@ export interface DaemonServerOptions {
   dataDir?: string;
   customAdapters?: Partial<Record<ProviderType, AgentAdapter>>;
   skipSeed?: boolean;
+  skipStartupAuthWarmup?: boolean;
+  checkCliAuthStatuses?: typeof checkAllCliAuthStatuses;
 }
 
 export interface DaemonServerInstance {
@@ -77,14 +84,15 @@ export async function createDaemonServer(
     send: (data: string) => void;
     close: () => void;
   }>();
-  const unsubscribe = orchestrator.onEvent((event: UnifiedEvent) => {
+  const broadcastEvent = (event: UnifiedEvent) => {
     const payload = JSON.stringify(event);
     for (const ws of clients) {
       if (ws.readyState === 1) {
         ws.send(payload);
       }
     }
-  });
+  };
+  const unsubscribe = orchestrator.onEvent(broadcastEvent);
 
   app.get('/ws', { websocket: true }, (socket) => {
     clients.add(socket);
@@ -118,6 +126,14 @@ export async function createDaemonServer(
   });
 
   await registerHealthRoutes(app, ctx);
+  const skipStartupAuthWarmup =
+    options.skipStartupAuthWarmup ?? Boolean(process.env.VITEST);
+  const authStatusCtrl = await registerAuthStatusRoutes(app, {
+    checkCliAuthStatuses:
+      options.checkCliAuthStatuses ?? checkAllCliAuthStatuses,
+    broadcast: broadcastEvent,
+    skipAutoRefresh: skipStartupAuthWarmup,
+  });
   await registerProjectRoutes(app, ctx);
   await registerAgentRoutes(app, ctx);
   await registerChatRoutes(app, ctx);
@@ -137,6 +153,9 @@ export async function createDaemonServer(
     start: async (port = 4789, host = '127.0.0.1') => {
       const address = await app.listen({ port, host });
       orchestrator.setAgentHubBaseUrl(address);
+      if (!skipStartupAuthWarmup) {
+        void authStatusCtrl.refresh(true);
+      }
       return address;
     },
     stop: async () => {

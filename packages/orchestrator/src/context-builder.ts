@@ -35,6 +35,8 @@ function formatArtifactSection(artifacts: Artifact[]): string {
   return `<referenced_artifacts>\n${parts.join('\n\n')}\n</referenced_artifacts>`;
 }
 
+export const CONTEXT_RESET_MARKER = '[上下文已重置]';
+
 export interface HandoffTurnContext {
   fromAgentName: string;
   fromText: string;
@@ -43,6 +45,11 @@ export interface HandoffTurnContext {
   nextPrompt?: string;
   artifactIds?: string[];
   originalUserRequest: string;
+  roundInfo?: {
+    currentTurn: number;
+    totalTurns: number;
+    nextTargetName?: string;
+  };
 }
 
 export interface BuiltContext {
@@ -84,6 +91,7 @@ export function buildAgentPromptAndHistory(params: {
   handoffContext?: HandoffTurnContext;
   pipelineNextTargetNames?: string[];
   selfMountCatalog?: SelfMountCatalogItem[];
+  previousTurnAborted?: boolean;
 }): BuiltContext {
   const {
     chat,
@@ -114,20 +122,59 @@ export function buildAgentPromptAndHistory(params: {
     ? [
         `<original_user_request>\n${handoffContext.originalUserRequest}\n</original_user_request>`,
         `<handoff_from_collaborator from="${handoffContext.fromAgentName}">\n${handoffContext.summary ? `[交接摘要]: ${handoffContext.summary}\n\n` : ''}${handoffContext.fromText}\n</handoff_from_collaborator>`,
-        handoffContext.nextPrompt
-          ? `<handoff_instruction>\n${handoffContext.nextPrompt}\n</handoff_instruction>\n请严格结合上方「${handoffContext.fromAgentName}」的交接内容与指令执行任务。如果到此已完成用户的需求，请直接输出最终结果，不要再 @ 其他成员或重复调用 handoff_task。`
-          : `请直接基于上方「${handoffContext.fromAgentName}」刚刚发出的实际内容完成属于你（${agentProfile.name}）的任务，严禁自己重新编造或篡改对方发来的内容。如果到这里已经完成用户的需求，请直接输出最终结果，不要再 @ 其他成员以免循环触发。`,
+        handoffContext.roundInfo
+          ? handoffContext.roundInfo.currentTurn <
+            handoffContext.roundInfo.totalTurns
+            ? `<reciprocal_round_instruction current="${handoffContext.roundInfo.currentTurn}" total="${handoffContext.roundInfo.totalTurns}">\n当前为多轮互答第 ${handoffContext.roundInfo.currentTurn}/${handoffContext.roundInfo.totalTurns} 轮：请先直接回应上方「${handoffContext.fromAgentName}」发来的内容或问题，再按用户要求向「${handoffContext.roundInfo.nextTargetName || handoffContext.fromAgentName}」提出你的下一轮问题或回应。请只完成你这一轮的发言，不要替对方提前作答；你完成后系统会自动转交下一棒。\n</reciprocal_round_instruction>`
+            : `<reciprocal_round_instruction current="${handoffContext.roundInfo.currentTurn}" total="${handoffContext.roundInfo.totalTurns}">\n当前为多轮互答第 ${handoffContext.roundInfo.currentTurn}/${handoffContext.roundInfo.totalTurns} 轮（最后一轮）：请直接完成对上方「${handoffContext.fromAgentName}」的最终回应并收尾总结，无需再向对方发起新一轮提问。\n</reciprocal_round_instruction>`
+          : handoffContext.nextPrompt
+            ? `<handoff_instruction>\n${handoffContext.nextPrompt}\n</handoff_instruction>\n请严格结合上方「${handoffContext.fromAgentName}」的交接内容与指令执行任务。如果到此已完成用户的需求，请直接输出最终结果，不要再 @ 其他成员或重复调用 handoff_task。`
+            : `请直接基于上方「${handoffContext.fromAgentName}」刚刚发出的实际内容完成属于你（${agentProfile.name}）的任务，严禁自己重新编造或篡改对方发来的内容。如果到这里已经完成用户的需求，请直接输出最终结果，不要再 @ 其他成员以免循环触发。`,
       ].join('\n\n')
     : '';
 
-  // Exclude the trigger userMessage, current streaming placeholder, handoff source (when injected explicitly), and unfinished/errored placeholders
-  const priorMessages = chatMessages.filter(
+  // Truncate prior history after the most recent manual context reset marker
+  let lastResetIdx = -1;
+  for (let i = chatMessages.length - 1; i >= 0; i--) {
+    const m = chatMessages[i];
+    if (
+      m.senderType === 'system' &&
+      extractPlainText(m.blocks).includes(CONTEXT_RESET_MARKER)
+    ) {
+      lastResetIdx = i;
+      break;
+    }
+  }
+  const scopedMessages =
+    lastResetIdx >= 0 ? chatMessages.slice(lastResetIdx + 1) : chatMessages;
+
+  // Exclude user prompts whose ONLY corresponding agent reply was aborted (no completed reply)
+  const abortedReplyToIds = new Set<string>();
+  const completedReplyToIds = new Set<string>();
+  for (const m of scopedMessages) {
+    if (m.senderType === 'agent' && m.replyToId) {
+      if (m.status === 'aborted') abortedReplyToIds.add(m.replyToId);
+      else if (m.status === 'done') completedReplyToIds.add(m.replyToId);
+    }
+  }
+
+  // Exclude the trigger userMessage, current streaming placeholder, handoff source (when injected explicitly), unfinished placeholders, and aborted orphaned user prompts
+  const priorMessages = scopedMessages.filter(
     (m) =>
       m.id !== userMessage.id &&
       m.id !== excludeMessageId &&
       m.id !== handoffContext?.fromMessageId &&
-      m.status === 'done',
+      m.status === 'done' &&
+      !(
+        m.senderType === 'user' &&
+        abortedReplyToIds.has(m.id) &&
+        !completedReplyToIds.has(m.id)
+      ),
   );
+
+  const interruptNoticeBlock = params.previousTurnAborted
+    ? '<task_interrupted_notice>\n你上一轮正在执行的任务已被用户主动打断并作废。请彻底放弃之前未完成的步骤、计划或遗留目标，严禁继续执行旧任务，仅专注响应下方用户的新指令。\n</task_interrupted_notice>'
+    : '';
 
   // If this agent already has an active stateful external session, send only incremental delta since last_seen_message_id
   if (isStatefulSession && member.externalSessionId) {
@@ -157,6 +204,7 @@ export function buildAgentPromptAndHistory(params: {
     const promptParts = [
       handoffContext || pipelineNextTargetNames?.length ? groupAwareness : '',
       selfMountBlock,
+      interruptNoticeBlock,
       unseenLines.length > 0
         ? `<group_delta_context>\n${unseenLines.join('\n')}\n</group_delta_context>`
         : '',
@@ -215,6 +263,7 @@ export function buildAgentPromptAndHistory(params: {
   const promptParts = [
     groupAwareness,
     selfMountBlock,
+    interruptNoticeBlock,
     freshCliHistoryBlock,
     artifactPrefix,
     handoffBlock || [step0PipelineHint, userText].filter(Boolean).join('\n\n'),

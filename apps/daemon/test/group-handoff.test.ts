@@ -496,4 +496,403 @@ describe('Group Chat Sequential Handoff & Context Passing E2E', () => {
     expect(updated.chat.projectId).toBe(proj.id);
     expect(updated.chat.members[0].externalSessionId).toBeNull();
   });
+
+  it('executes @A @B reciprocal quiz/answer strictly in sequential loop A->B->A->B up to maxHops, supports parallel toggle, and aborts cleanly via /api/chats/:id/abort', async () => {
+    const dataDir = makeTempDir('weagent-grp-reciprocal-');
+    process.env.WEAGENT_DATA_DIR = dataDir;
+
+    const timeline: string[] = [];
+    let inflightCount = 0;
+    let maxConcurrentSeen = 0;
+
+    const makeMock = (
+      providerType: 'antigravity' | 'workbuddy',
+      tag: string,
+    ): AgentAdapter => ({
+      providerType,
+      isStatefulSession: true,
+      async runTurn(ctx) {
+        inflightCount += 1;
+        if (inflightCount > maxConcurrentSeen) maxConcurrentSeen = inflightCount;
+        timeline.push(`${tag}:start`);
+        await new Promise((r) => setTimeout(r, 35));
+        const reply = `${tag} 回合回复（无主动@提及）`;
+        ctx.emit({
+          type: 'text_delta',
+          runId: ctx.runId,
+          chatId: ctx.chatId,
+          agentProfileId: ctx.agentProfile.id,
+          messageId: ctx.messageId,
+          delta: reply,
+        });
+        timeline.push(`${tag}:end`);
+        inflightCount -= 1;
+        return { externalSessionId: `${tag}_sess`, finalText: reply };
+      },
+      async disposeAll() {},
+      async healthCheck() {
+        return {
+          providerType,
+          available: true,
+          message: 'ok',
+          defaultModels: [],
+        };
+      },
+    });
+
+    const daemon = await createDaemonServer({
+      dataDir,
+      customAdapters: {
+        antigravity: makeMock('antigravity', 'a'),
+        workbuddy: makeMock('workbuddy', 'b'),
+      },
+      skipSeed: true,
+    });
+    daemons.push(daemon);
+    const addr = await daemon.start(0, '127.0.0.1');
+
+    const agentA = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'AgentA',
+          providerType: 'antigravity',
+          modelId: 'gemini-4-neon',
+          permissionTier: 'read_only',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const agentB = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'AgentB',
+          providerType: 'workbuddy',
+          modelId: 'auto',
+          permissionTier: 'read_only',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const chat = (
+      await fetch(`${addr}/api/chats`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'group',
+          title: '互答接力群',
+          memberAgentIds: [agentA.id, agentB.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+
+    await fetch(`${addr}/api/chats/${chat.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ maxHops: 4 }),
+    });
+
+    // 1. Adjacent "@AgentA @AgentB 相互出题并回答" -> sequential loop A->B->A->B (4 turns)
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        content: '@AgentA @AgentB 相互出题并回答',
+        mentionedAgentIds: [agentA.id, agentB.id],
+      }),
+    });
+
+    await waitFor(async () => {
+      const msgs = (
+        await fetch(`${addr}/api/chats/${chat.id}/messages`).then((r) => r.json())
+      ).messages;
+      return msgs.some(
+        (m: { senderType: string; blocks: Array<{ text?: string }> }) =>
+          m.senderType === 'system' &&
+          JSON.stringify(m.blocks).includes('多轮互答接力已完成（共 4 轮）'),
+      );
+    });
+
+    expect(maxConcurrentSeen).toBe(1);
+    expect(timeline).toEqual([
+      'a:start',
+      'a:end',
+      'b:start',
+      'b:end',
+      'a:start',
+      'a:end',
+      'b:start',
+      'b:end',
+    ]);
+
+    // 2. Explicit dispatchMode='parallel' runs both concurrently
+    maxConcurrentSeen = 0;
+    timeline.length = 0;
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        content: '@AgentA @AgentB 分别简答这个问题',
+        mentionedAgentIds: [agentA.id, agentB.id],
+        dispatchMode: 'parallel',
+      }),
+    });
+
+    await waitFor(() => timeline.length === 4);
+    expect(maxConcurrentSeen).toBe(2);
+
+    // 3. Aborting mid-loop stops remaining turns and clears activeRunsByChat in /api/health
+    timeline.length = 0;
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        content: '@AgentA @AgentB 相互出题并回答',
+        mentionedAgentIds: [agentA.id, agentB.id],
+      }),
+    });
+
+    await waitFor(async () => {
+      const h = await fetch(`${addr}/api/health`).then((r) => r.json());
+      return (h.activeRunsByChat?.[chat.id]?.length ?? 0) > 0;
+    });
+
+    const abortRes = await fetch(`${addr}/api/chats/${chat.id}/abort`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }).then((r) => r.json());
+    expect(abortRes.ok).toBe(true);
+
+    await waitFor(async () => {
+      const h = await fetch(`${addr}/api/health`).then((r) => r.json());
+      return (h.activeRunsByChat?.[chat.id]?.length ?? 0) === 0;
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(timeline.length).toBeLessThan(8);
+  }, 15000);
+
+  it('continues with last/interrupted agent without @, defaults to group host if configured, isolates interrupted context, and resets context cleanly', async () => {
+    const dataDir = makeTempDir('weagent-grp-implicit-');
+    process.env.WEAGENT_DATA_DIR = dataDir;
+
+    const calls: Array<{
+      agentId: string;
+      prompt: string;
+      historyLen: number;
+      externalSessionId: string | null;
+    }> = [];
+    let stallB = false;
+
+    const makeMock = (
+      providerType: 'antigravity' | 'workbuddy',
+      tag: string,
+    ): AgentAdapter => ({
+      providerType,
+      isStatefulSession: true,
+      async runTurn(ctx) {
+        calls.push({
+          agentId: ctx.agentProfile.id,
+          prompt: ctx.prompt,
+          historyLen: ctx.history.length,
+          externalSessionId: ctx.externalSessionId,
+        });
+        if (tag === 'b' && stallB) {
+          await new Promise<void>((resolve) => {
+            ctx.signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          return {
+            externalSessionId: 'b_sess_1',
+            finalText: 'partial stalled work',
+            aborted: true,
+          };
+        }
+        const reply = `${tag} replied`;
+        ctx.emit({
+          type: 'text_delta',
+          runId: ctx.runId,
+          chatId: ctx.chatId,
+          agentProfileId: ctx.agentProfile.id,
+          messageId: ctx.messageId,
+          delta: reply,
+        });
+        return { externalSessionId: `${tag}_sess_1`, finalText: reply };
+      },
+      async disposeAll() {},
+      async healthCheck() {
+        return {
+          providerType,
+          available: true,
+          message: 'ok',
+          defaultModels: [],
+        };
+      },
+    });
+
+    const daemon = await createDaemonServer({
+      dataDir,
+      customAdapters: {
+        antigravity: makeMock('antigravity', 'a'),
+        workbuddy: makeMock('workbuddy', 'b'),
+      },
+      skipSeed: true,
+    });
+    daemons.push(daemon);
+    const addr = await daemon.start(0, '127.0.0.1');
+
+    const agentA = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'AgentA',
+          providerType: 'antigravity',
+          modelId: 'gemini-4-neon',
+          permissionTier: 'read_only',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const agentB = (
+      await fetch(`${addr}/api/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'AgentB',
+          providerType: 'workbuddy',
+          modelId: 'auto',
+          permissionTier: 'read_only',
+        }),
+      }).then((r) => r.json())
+    ).agent;
+
+    const chat = (
+      await fetch(`${addr}/api/chats`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'group',
+          title: '隐式续聊测试群',
+          memberAgentIds: [agentA.id, agentB.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+
+    // 1. Reply from @AgentA, then send a message WITHOUT @ -> should route to AgentA
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        content: '@AgentA 你好',
+        mentionedAgentIds: [agentA.id],
+      }),
+    });
+    await waitFor(() => calls.length === 1);
+
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '继续上一个问题' }),
+    });
+    await waitFor(() => calls.length === 2);
+    expect(calls[1].agentId).toBe(agentA.id);
+
+    // 2. Start AgentB with a stalled task, abort it, then send new instruction WITHOUT @
+    //    -> must route to AgentB, include <task_interrupted_notice>, and NOT re-inject old aborted task in <group_delta_context>
+    stallB = true;
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        content: '@AgentB OLD_STALLED_TASK_XYZ',
+        mentionedAgentIds: [agentB.id],
+      }),
+    });
+    await waitFor(() => calls.length === 3);
+    await fetch(`${addr}/api/chats/${chat.id}/abort`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    await waitFor(async () => {
+      const h = await fetch(`${addr}/api/health`).then((r) => r.json());
+      return (h.activeRunsByChat?.[chat.id]?.length ?? 0) === 0;
+    });
+
+    stallB = false;
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '改做新任务 NEW_TASK_ABC' }),
+    });
+    await waitFor(() => calls.length === 4);
+    expect(calls[3].agentId).toBe(agentB.id);
+    expect(calls[3].prompt).toContain('<task_interrupted_notice>');
+    expect(calls[3].prompt).not.toContain('OLD_STALLED_TASK_XYZ');
+
+    // 3. Reset context -> clears externalSessionId and truncates prior history
+    const resetRes = await fetch(`${addr}/api/chats/${chat.id}/reset-context`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }).then((r) => r.json());
+    expect(resetRes.ok).toBe(true);
+    expect(JSON.stringify(resetRes.systemMessage.blocks)).toContain('[上下文已重置]');
+
+    const afterResetChat = (
+      await fetch(`${addr}/api/chats/${chat.id}`).then((r) => r.json())
+    ).chat;
+    expect(
+      afterResetChat.members.every(
+        (m: { externalSessionId: string | null }) => m.externalSessionId === null,
+      ),
+    ).toBe(true);
+
+    await fetch(`${addr}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        content: '@AgentA 全新开始 FRESH_START',
+        mentionedAgentIds: [agentA.id],
+      }),
+    });
+    await waitFor(() => calls.length === 5);
+    expect(calls[4].externalSessionId).toBeNull();
+    expect(calls[4].prompt).not.toContain('继续上一个问题');
+    expect(calls[4].prompt).not.toContain('OLD_STALLED_TASK_XYZ');
+
+    // 4. Fresh group with orchestratorAgentId routes first unmentioned message to host
+    const hostChat = (
+      await fetch(`${addr}/api/chats`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'group',
+          title: '有群主的群',
+          memberAgentIds: [agentA.id, agentB.id],
+        }),
+      }).then((r) => r.json())
+    ).chat;
+    // Set orchestrator_agent_id = agentB.id via sqlite (simulating future host UI)
+    daemon.ctx.repos.chats;
+    const dbFile = path.join(dataDir, 'weagent.db');
+    expect(fs.existsSync(dbFile)).toBe(true);
+    const { openDatabase } = await import('@weagent/storage');
+    const dbH = openDatabase(dataDir);
+    dbH.sqlite
+      .prepare('UPDATE chats SET orchestrator_agent_id = ? WHERE id = ?')
+      .run(agentB.id, hostChat.id);
+    dbH.close();
+
+    await fetch(`${addr}/api/chats/${hostChat.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '群主请直接回答' }),
+    });
+    await waitFor(() => calls.length === 6);
+    expect(calls[5].agentId).toBe(agentB.id);
+  }, 15000);
 });

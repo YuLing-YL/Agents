@@ -4,6 +4,7 @@ import {
   OctagonX,
   PanelRightClose,
   PanelRightOpen,
+  RotateCcw,
   Users,
 } from 'lucide-react';
 import type { Message } from '@weagent/shared';
@@ -48,6 +49,7 @@ export function ChatView() {
   const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
   const [bindingDirOpen, setBindingDirOpen] = useState(false);
   const [membersModalOpen, setMembersModalOpen] = useState(false);
+  const [resettingContext, setResettingContext] = useState(false);
   const [dirInput, setDirInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -109,6 +111,20 @@ export function ChatView() {
       setBindingDirOpen(false);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '目录绑定失败', 'error');
+    }
+  };
+
+  const handleResetContext = async () => {
+    if (resettingContext) return;
+    setResettingContext(true);
+    try {
+      await api.resetChatContext(chat.id);
+      await refreshChats();
+      pushToast('已清空当前会话上下文，下条消息将开启全新对话', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '清空上下文失败', 'error');
+    } finally {
+      setResettingContext(false);
     }
   };
 
@@ -253,21 +269,38 @@ export function ChatView() {
           </button>
         )}
 
-        <button
-          onClick={() => setRightPanelOpen(!rightPanelOpen)}
-          className="rounded-md p-1.5 hover:bg-black/5 cursor-pointer app-no-drag"
-          title={rightPanelOpen ? '收起右侧项目面板' : '展开右侧项目面板'}
-        >
-          {rightPanelOpen ? (
-            <PanelRightClose className="h-4 w-4" />
-          ) : (
-            <PanelRightOpen className="h-4 w-4" />
-          )}
-        </button>
+        <div className="flex items-center gap-1 app-no-drag shrink-0">
+          <button
+            type="button"
+            disabled={resettingContext}
+            onClick={() => void handleResetContext()}
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] hover:bg-black/5 cursor-pointer disabled:opacity-50"
+            style={{
+              borderColor: 'var(--border-color)',
+              color: 'var(--text-secondary)',
+            }}
+            title="清空当前会话的上下文记忆与底层会话，避免旧任务残留干扰"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>{resettingContext ? '清空中...' : '清空上下文'}</span>
+          </button>
+
+          <button
+            onClick={() => setRightPanelOpen(!rightPanelOpen)}
+            className="rounded-md p-1.5 hover:bg-black/5 cursor-pointer"
+            title={rightPanelOpen ? '收起右侧项目面板' : '展开右侧项目面板'}
+          >
+            {rightPanelOpen ? (
+              <PanelRightClose className="h-4 w-4" />
+            ) : (
+              <PanelRightOpen className="h-4 w-4" />
+            )}
+          </button>
+        </div>
       </header>
 
       {/* Messages Scroll Area */}
-      <div className="flex-1 overflow-y-auto px-5 py-3">
+      <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-5 py-3">
         {messages.map((msg) => (
           <MessageBubble
             key={msg.id}

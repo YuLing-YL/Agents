@@ -1,6 +1,14 @@
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { GoogleGenAI } from '@google/genai';
+import {
+  GoogleGenAI,
+  type Content,
+  type FunctionCall,
+  type FunctionDeclaration,
+  type Part,
+} from '@google/genai';
+import { McpClientPool, type McpUpstreamClient } from '@weagent/mcp-hub';
 import type { AdapterHealth, ReasoningEffort } from '@weagent/shared';
 import type {
   AdapterRunContext,
@@ -10,6 +18,60 @@ import type {
 import { runDetachedCliProcess } from '../cli-process.js';
 
 const execFileAsync = promisify(execFile);
+const MAX_TOOL_ROUNDS = 8;
+
+interface BoundGeminiMcpTool {
+  functionName: string;
+  serverName: string;
+  toolName: string;
+  client: McpUpstreamClient;
+}
+
+export function sanitizeGeminiToolName(
+  serverName: string,
+  toolName: string,
+  usedNames: Set<string>,
+): string {
+  const s = serverName.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const t = toolName.replace(/[^a-zA-Z0-9_-]/g, '_');
+  let base = `${s}__${t}`;
+  if (!/^[a-zA-Z_]/.test(base)) {
+    base = `mcp_${base}`;
+  }
+  base = base.slice(0, 64) || 'mcp_tool';
+  let candidate = base;
+  let counter = 2;
+  while (usedNames.has(candidate)) {
+    const suffix = `_${counter++}`;
+    candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+  }
+  usedNames.add(candidate);
+  return candidate;
+}
+
+export function buildGeminiCliArgs(
+  ctx: AdapterRunContext,
+  fullPrompt: string,
+): string[] {
+  const approvalMode =
+    ctx.effectiveTier === 'read_only'
+      ? 'plan'
+      : ctx.effectiveTier === 'full_auto'
+        ? 'yolo'
+        : 'auto_edit';
+  const args = [
+    '-p',
+    fullPrompt,
+    '--output-format',
+    'stream-json',
+    '--approval-mode',
+    approvalMode,
+  ];
+  if (ctx.agentProfile.modelId) {
+    args.push('-m', ctx.agentProfile.modelId);
+  }
+  return args;
+}
 
 function mapEffortToThinkingBudget(
   effort: ReasoningEffort | undefined,
@@ -41,6 +103,7 @@ const DEFAULT_GEMINI_MODELS = [
 export class GeminiAdapter implements AgentAdapter {
   readonly providerType = 'gemini' as const;
   readonly isStatefulSession = false;
+  private readonly mcpPool = new McpClientPool();
 
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
     if (ctx.agentProfile.config.authMode === 'cli') {
@@ -56,13 +119,47 @@ export class GeminiAdapter implements AgentAdapter {
 
     const ai = new GoogleGenAI({ apiKey });
 
+    // Connect all bound MCP servers (agent-hub + external plugins) for native function calling
+    const functionDeclarations: FunctionDeclaration[] = [];
+    const toolBindings = new Map<string, BoundGeminiMcpTool>();
+    const usedNames = new Set<string>();
+
+    for (const srv of ctx.resolvedPlugins.mcpServers) {
+      const mcpClient = this.mcpPool.getOrCreate(
+        `${ctx.chatId}:${ctx.agentProfile.id}:${srv.pluginId}`,
+        srv,
+      );
+      try {
+        const tools = await mcpClient.listTools(ctx.signal);
+        for (const tool of tools) {
+          const fnName = sanitizeGeminiToolName(srv.name, tool.name, usedNames);
+          toolBindings.set(fnName, {
+            functionName: fnName,
+            serverName: srv.name,
+            toolName: tool.name,
+            client: mcpClient,
+          });
+          functionDeclarations.push({
+            name: fnName,
+            description: tool.description || `${srv.name}: ${tool.name}`,
+            parametersJsonSchema: tool.inputSchema || {
+              type: 'object',
+              properties: {},
+            },
+          });
+        }
+      } catch {
+        // Silently skip unreachable MCP servers so chat still works cleanly
+      }
+    }
+
     const systemInstructionParts = [
       ctx.agentProfile.systemPrompt?.trim(),
       ctx.resolvedPlugins.skillsPromptAppend?.trim(),
     ].filter(Boolean);
     const systemInstruction = systemInstructionParts.join('\n\n') || undefined;
 
-    const contents = [
+    const contents: Content[] = [
       ...ctx.history.map((h) => ({
         role: h.role === 'assistant' ? ('model' as const) : ('user' as const),
         parts: [
@@ -85,63 +182,189 @@ export class GeminiAdapter implements AgentAdapter {
     );
 
     let finalText = '';
-    const stream = await ai.models.generateContentStream({
-      model: modelId,
-      contents,
-      config: {
-        systemInstruction,
-        abortSignal: ctx.signal,
-        ...(thinkingBudget !== undefined ? { thinkingConfig: { thinkingBudget } } : {}),
-      },
-    });
 
-    for await (const chunk of stream) {
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       if (ctx.signal.aborted) {
         return { externalSessionId: null, finalText, aborted: true };
       }
-      const candidates = (
-        chunk as unknown as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-          }>;
-        }
-      ).candidates;
 
-      if (candidates?.[0]?.content?.parts?.length) {
-        for (const part of candidates[0].content.parts) {
-          if (!part.text) continue;
-          if (part.thought) {
-            ctx.emit({
-              type: 'thinking_delta',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              delta: part.text,
-            });
-          } else {
-            finalText += part.text;
+      const stream = await ai.models.generateContentStream({
+        model: modelId,
+        contents,
+        config: {
+          systemInstruction,
+          abortSignal: ctx.signal,
+          ...(thinkingBudget !== undefined
+            ? { thinkingConfig: { thinkingBudget } }
+            : {}),
+          ...(functionDeclarations.length > 0
+            ? { tools: [{ functionDeclarations }] }
+            : {}),
+        },
+      });
+
+      const modelParts: Part[] = [];
+      const roundCalls: Array<{
+        id: string;
+        name: string;
+        args: Record<string, unknown>;
+      }> = [];
+
+      for await (const chunk of stream) {
+        if (ctx.signal.aborted) {
+          return { externalSessionId: null, finalText, aborted: true };
+        }
+        const candidateParts = (
+          chunk as unknown as {
+            candidates?: Array<{
+              content?: { parts?: Part[] };
+            }>;
+          }
+        ).candidates?.[0]?.content?.parts;
+
+        if (candidateParts?.length) {
+          for (const part of candidateParts) {
+            modelParts.push(part);
+            if (part.functionCall?.name) {
+              const fc: FunctionCall = part.functionCall;
+              roundCalls.push({
+                id: fc.id || `gem_tc_${crypto.randomUUID().slice(0, 8)}`,
+                name: fc.name!,
+                args: (fc.args as Record<string, unknown>) || {},
+              });
+            }
+            if (!part.text) continue;
+            if (part.thought) {
+              ctx.emit({
+                type: 'thinking_delta',
+                runId: ctx.runId,
+                chatId: ctx.chatId,
+                agentProfileId: ctx.agentProfile.id,
+                messageId: ctx.messageId,
+                delta: part.text,
+              });
+            } else {
+              finalText += part.text;
+              ctx.emit({
+                type: 'text_delta',
+                runId: ctx.runId,
+                chatId: ctx.chatId,
+                agentProfileId: ctx.agentProfile.id,
+                messageId: ctx.messageId,
+                delta: part.text,
+              });
+            }
+          }
+        } else {
+          if (chunk.functionCalls?.length) {
+            for (const fc of chunk.functionCalls) {
+              if (!fc.name) continue;
+              modelParts.push({ functionCall: fc });
+              roundCalls.push({
+                id: fc.id || `gem_tc_${crypto.randomUUID().slice(0, 8)}`,
+                name: fc.name,
+                args: (fc.args as Record<string, unknown>) || {},
+              });
+            }
+          }
+          if (chunk.text) {
+            modelParts.push({ text: chunk.text });
+            finalText += chunk.text;
             ctx.emit({
               type: 'text_delta',
               runId: ctx.runId,
               chatId: ctx.chatId,
               agentProfileId: ctx.agentProfile.id,
               messageId: ctx.messageId,
-              delta: part.text,
+              delta: chunk.text,
             });
           }
         }
-      } else if (chunk.text) {
-        finalText += chunk.text;
+      }
+
+      if (roundCalls.length === 0) {
+        break;
+      }
+
+      contents.push({
+        role: 'model',
+        parts: modelParts,
+      });
+
+      const responseParts: Part[] = [];
+      for (const call of roundCalls) {
+        if (ctx.signal.aborted) {
+          return { externalSessionId: null, finalText, aborted: true };
+        }
+        const binding = toolBindings.get(call.name);
+        const title = binding
+          ? `${binding.serverName}:${binding.toolName}`
+          : call.name;
+
         ctx.emit({
-          type: 'text_delta',
+          type: 'tool_call_start',
           runId: ctx.runId,
           chatId: ctx.chatId,
           agentProfileId: ctx.agentProfile.id,
           messageId: ctx.messageId,
-          delta: chunk.text,
+          toolCall: {
+            type: 'tool_call',
+            toolCallId: call.id,
+            title,
+            kind: 'mcp_tool',
+            status: 'running',
+            input: call.args,
+          },
+        });
+
+        let outputText = '';
+        let status: 'completed' | 'failed' = 'completed';
+
+        if (!binding) {
+          outputText = `未找到对应的 MCP 工具: ${call.name}`;
+          status = 'failed';
+        } else {
+          try {
+            const outcome = await binding.client.callTool(
+              binding.toolName,
+              call.args,
+              ctx.signal,
+            );
+            outputText = outcome.contentText;
+            if (outcome.isError) status = 'failed';
+          } catch (err) {
+            outputText = err instanceof Error ? err.message : String(err);
+            status = 'failed';
+          }
+        }
+
+        ctx.emit({
+          type: 'tool_call_end',
+          runId: ctx.runId,
+          chatId: ctx.chatId,
+          agentProfileId: ctx.agentProfile.id,
+          messageId: ctx.messageId,
+          toolCallId: call.id,
+          status,
+          output: outputText,
+        });
+
+        responseParts.push({
+          functionResponse: {
+            id: call.id,
+            name: call.name,
+            response:
+              status === 'failed'
+                ? { error: outputText }
+                : { output: outputText },
+          },
         });
       }
+
+      contents.push({
+        role: 'user',
+        parts: responseParts,
+      });
     }
 
     return {
@@ -165,10 +388,7 @@ export class GeminiAdapter implements AgentAdapter {
     ].filter(Boolean);
     const fullPrompt = promptParts.join('\n\n');
 
-    const args = ['-p', fullPrompt, '--output-format', 'stream-json'];
-    if (ctx.agentProfile.modelId) {
-      args.push('-m', ctx.agentProfile.modelId);
-    }
+    const args = buildGeminiCliArgs(ctx, fullPrompt);
 
     let finalText = '';
     try {
@@ -180,6 +400,45 @@ export class GeminiAdapter implements AgentAdapter {
         onStdoutLine: (line) => {
           try {
             const obj = JSON.parse(line) as Record<string, unknown>;
+            if (obj.type === 'tool_use') {
+              const id = String(
+                obj.tool_id || obj.toolCallId || obj.id || `gem_${Date.now()}`,
+              );
+              const name = String(obj.tool_name || obj.name || '工具调用');
+              ctx.emit({
+                type: 'tool_call_start',
+                runId: ctx.runId,
+                chatId: ctx.chatId,
+                agentProfileId: ctx.agentProfile.id,
+                messageId: ctx.messageId,
+                toolCall: {
+                  type: 'tool_call',
+                  toolCallId: id,
+                  title: name,
+                  kind: name,
+                  status: 'running',
+                  input: obj.parameters ?? obj.input,
+                },
+              });
+              return;
+            }
+            if (obj.type === 'tool_result') {
+              const id = String(obj.tool_id || obj.toolCallId || obj.id || '');
+              if (id) {
+                ctx.emit({
+                  type: 'tool_call_end',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  toolCallId: id,
+                  status:
+                    obj.status === 'error' || obj.is_error ? 'failed' : 'completed',
+                  output: obj.output ?? obj.result ?? obj.error,
+                });
+              }
+              return;
+            }
             const delta =
               typeof obj.content === 'string'
                 ? obj.content
@@ -188,7 +447,13 @@ export class GeminiAdapter implements AgentAdapter {
                   : typeof obj.delta === 'string'
                     ? obj.delta
                     : '';
-            if (delta && (obj.type === 'message' || obj.role === 'assistant' || obj.type === 'text' || !obj.type)) {
+            if (
+              delta &&
+              (obj.type === 'message' ||
+                obj.role === 'assistant' ||
+                obj.type === 'text' ||
+                !obj.type)
+            ) {
               finalText += delta;
               ctx.emit({
                 type: 'text_delta',
@@ -243,7 +508,7 @@ export class GeminiAdapter implements AgentAdapter {
   }
 
   async disposeAll(): Promise<void> {
-    // Stateless SDK calls aborted via AbortSignal
+    await this.mcpPool.disposeAll();
   }
 
   async healthCheck(): Promise<AdapterHealth> {

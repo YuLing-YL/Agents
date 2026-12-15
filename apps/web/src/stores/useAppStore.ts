@@ -4,6 +4,7 @@ import type {
   AgentProfile,
   Artifact,
   ChatSummary,
+  CliAuthStatusItem,
   DiscoveredSoftware,
   FileTreeNode,
   HealthResponse,
@@ -28,6 +29,16 @@ export interface ToastItem {
   kind: 'info' | 'success' | 'error';
 }
 
+export interface QueuedChatMessage {
+  id: string;
+  chatId: string;
+  content: string;
+  mentionedAgentIds: string[];
+  quotedArtifactIds: string[];
+  dispatchMode?: 'sequential' | 'parallel';
+  createdAt: number;
+}
+
 interface AppState {
   theme: 'light' | 'dark';
   daemonConnected: boolean;
@@ -48,6 +59,7 @@ interface AppState {
   agentBindingsByAgent: Record<string, AgentPluginBinding[]>;
 
   runningRunsByChat: Record<string, string[]>;
+  queuedMessagesByChat: Record<string, QueuedChatMessage[]>;
   memberStates: Record<string, MemberActivityState>;
   quotedArtifactsByChat: Record<string, Artifact[]>;
   toasts: ToastItem[];
@@ -58,6 +70,10 @@ interface AppState {
   pendingContactDraft: DiscoveredSoftware | null;
   modelsByProvider: Record<string, ProviderModelOption[]>;
   loadingModelsFor: string | null;
+
+  cliAuthStatuses: CliAuthStatusItem[];
+  cliAuthChecking: boolean;
+  cliAuthCheckedAt: number | null;
 
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
@@ -74,6 +90,7 @@ interface AppState {
   refreshChats: () => Promise<void>;
   refreshProjects: () => Promise<void>;
   refreshPlugins: () => Promise<void>;
+  refreshCliAuthStatus: (warmupServices?: boolean) => Promise<void>;
   loadAgentBindings: (agentId: string) => Promise<void>;
 
   selectChat: (chatId: string) => Promise<void>;
@@ -82,6 +99,14 @@ interface AppState {
   addQuotedArtifact: (chatId: string, artifact: Artifact) => void;
   removeQuotedArtifact: (chatId: string, artifactId: string) => void;
   clearQuotedArtifacts: (chatId: string) => void;
+
+  enqueueChatMessage: (
+    chatId: string,
+    payload: Omit<QueuedChatMessage, 'id' | 'chatId' | 'createdAt'>,
+  ) => void;
+  removeQueuedMessage: (chatId: string, queueId: string) => void;
+  sendQueuedMessageNow: (chatId: string, queueId: string) => Promise<void>;
+  abortChat: (chatId: string) => Promise<void>;
 
   setDiscoveryModalOpen: (open: boolean) => void;
   scanLocalAi: () => Promise<void>;
@@ -112,6 +137,18 @@ function syncDesktopBadge(chats: ChatSummary[]) {
   window.weagentDesktop?.setBadgeCount(total).catch(() => {});
 }
 
+const manuallyAbortedChats = new Set<string>();
+const queueFlushTimers = new Map<string, number>();
+
+function hasPendingHandoffCard(messages: Message[] | undefined): boolean {
+  if (!messages?.length) return false;
+  return messages.some((m) =>
+    m.blocks.some(
+      (b) => b.type === 'handoff_card' && b.status === 'pending_approval',
+    ),
+  );
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   theme: savedTheme,
   daemonConnected: false,
@@ -132,6 +169,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   agentBindingsByAgent: {},
 
   runningRunsByChat: {},
+  queuedMessagesByChat: {},
   memberStates: {},
   quotedArtifactsByChat: {},
   toasts: [],
@@ -142,6 +180,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingContactDraft: null,
   modelsByProvider: {},
   loadingModelsFor: null,
+
+  cliAuthStatuses: [],
+  cliAuthChecking: false,
+  cliAuthCheckedAt: null,
 
   setTheme: (theme) => {
     localStorage.setItem('weagent_theme', theme);
@@ -155,10 +197,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setDaemonConnected: (connected) => {
-    set({ daemonConnected: connected });
-    if (connected) {
-      void get().bootstrap();
+    if (!connected) {
+      for (const timer of queueFlushTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      queueFlushTimers.clear();
+      set({
+        daemonConnected: false,
+        runningRunsByChat: {},
+        memberStates: {},
+      });
+      return;
     }
+    set({ daemonConnected: true });
+    void get().bootstrap();
   },
 
   setActiveNav: (nav) => set({ activeNav: nav }),
@@ -190,6 +242,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         daemonConnected: true,
         health,
+        runningRunsByChat: health.activeRunsByChat ?? {},
         projects: projRes.projects,
         agents: agentRes.agents,
         chats: chatRes.chats,
@@ -210,13 +263,21 @@ export const useAppStore = create<AppState>((set, get) => ({
           fetchedAt: Date.now(),
         })),
         api.discoverLocalAi().catch(() => ({ scannedAt: Date.now(), items: [] })),
-      ]).then(([modelsRes, discRes]) => {
+        api.getCliAuthStatus().catch(() => null),
+      ]).then(([modelsRes, discRes, authRes]) => {
         set((s) => ({
           discoveredSoftware: discRes.items,
           modelsByProvider: {
             ...s.modelsByProvider,
             antigravity: modelsRes.models,
           },
+          ...(authRes
+            ? {
+                cliAuthStatuses: authRes.items,
+                cliAuthChecking: authRes.checking,
+                cliAuthCheckedAt: authRes.checkedAt || null,
+              }
+            : {}),
         }));
       });
     } catch {
@@ -252,6 +313,39 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshPlugins: async () => {
     const { plugins } = await api.listPlugins();
     set({ plugins });
+  },
+
+  refreshCliAuthStatus: async (warmupServices = true) => {
+    set({ cliAuthChecking: true });
+    try {
+      const res = await api.refreshCliAuthStatus(warmupServices);
+      set({
+        cliAuthStatuses: res.items,
+        cliAuthChecking: res.checking,
+        cliAuthCheckedAt: res.checkedAt || null,
+      });
+      const installed = res.items.filter((i) => i.installed);
+      const needAttention = installed.filter(
+        (i) => i.state === 'logged_out' || i.state === 'network_error',
+      );
+      if (needAttention.length === 0) {
+        get().pushToast(
+          `已检测 ${installed.length} 个本机 CLI 登录状态，均正常就绪`,
+          'success',
+        );
+      } else {
+        get().pushToast(
+          `检测完成：${needAttention.length} 个 CLI 需关注（请查看左下角登录态面板）`,
+          'info',
+        );
+      }
+    } catch (err) {
+      set({ cliAuthChecking: false });
+      get().pushToast(
+        err instanceof Error ? err.message : '拉取 CLI 登录状态失败',
+        'error',
+      );
+    }
   },
 
   loadAgentBindings: async (agentId) => {
@@ -341,6 +435,97 @@ export const useAppStore = create<AppState>((set, get) => ({
         [chatId]: [],
       },
     }));
+  },
+
+  enqueueChatMessage: (chatId, payload) => {
+    const item: QueuedChatMessage = {
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      chatId,
+      content: payload.content,
+      mentionedAgentIds: payload.mentionedAgentIds,
+      quotedArtifactIds: payload.quotedArtifactIds,
+      dispatchMode: payload.dispatchMode,
+      createdAt: Date.now(),
+    };
+    set((s) => ({
+      queuedMessagesByChat: {
+        ...s.queuedMessagesByChat,
+        [chatId]: [...(s.queuedMessagesByChat[chatId] || []), item],
+      },
+    }));
+  },
+
+  removeQueuedMessage: (chatId, queueId) => {
+    set((s) => ({
+      queuedMessagesByChat: {
+        ...s.queuedMessagesByChat,
+        [chatId]: (s.queuedMessagesByChat[chatId] || []).filter(
+          (q) => q.id !== queueId,
+        ),
+      },
+    }));
+  },
+
+  sendQueuedMessageNow: async (chatId, queueId) => {
+    const queue = get().queuedMessagesByChat[chatId] || [];
+    const target = queue.find((q) => q.id === queueId);
+    if (!target) return;
+
+    const existingTimer = queueFlushTimers.get(chatId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      queueFlushTimers.delete(chatId);
+    }
+
+    get().removeQueuedMessage(chatId, queueId);
+    const hasRunning = (get().runningRunsByChat[chatId] || []).length > 0;
+    if (hasRunning) {
+      manuallyAbortedChats.add(chatId);
+      set((s) => ({
+        runningRunsByChat: { ...s.runningRunsByChat, [chatId]: [] },
+      }));
+      try {
+        await api.abortChatRuns(chatId);
+      } catch {
+        // continue sending even if run already finished
+      }
+    }
+
+    try {
+      manuallyAbortedChats.delete(chatId);
+      await api.sendMessage(chatId, {
+        content: target.content,
+        mentionedAgentIds: target.mentionedAgentIds,
+        quotedArtifactIds: target.quotedArtifactIds,
+        dispatchMode: target.dispatchMode,
+      });
+    } catch (err) {
+      get().pushToast(
+        err instanceof Error ? err.message : '立即发送失败',
+        'error',
+      );
+    }
+  },
+
+  abortChat: async (chatId) => {
+    const existingTimer = queueFlushTimers.get(chatId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      queueFlushTimers.delete(chatId);
+    }
+    manuallyAbortedChats.add(chatId);
+    set((s) => ({
+      runningRunsByChat: { ...s.runningRunsByChat, [chatId]: [] },
+    }));
+    try {
+      await api.abortChatRuns(chatId);
+      get().pushToast('已停止当前会话生成', 'info');
+    } catch (err) {
+      get().pushToast(
+        err instanceof Error ? err.message : '停止生成失败',
+        'error',
+      );
+    }
   },
 
   setDiscoveryModalOpen: (open) => {
@@ -524,6 +709,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
+    if (event.type === 'cli_auth_updated') {
+      set({
+        cliAuthStatuses: event.items,
+        cliAuthChecking: event.checking,
+        cliAuthCheckedAt: event.checkedAt || null,
+      });
+      return;
+    }
+
     if (event.type === 'member_status_changed') {
       set((s) => ({
         memberStates: {
@@ -565,6 +759,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'run_started') {
+      manuallyAbortedChats.delete(event.chatId);
+      const pendingTimer = queueFlushTimers.get(event.chatId);
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        queueFlushTimers.delete(event.chatId);
+      }
       set((s) => {
         const prev = s.runningRunsByChat[event.chatId] || [];
         if (prev.includes(event.runId)) return s;
@@ -774,6 +974,49 @@ export const useAppStore = create<AppState>((set, get) => ({
       const activeChat = get().chats.find((c) => c.id === event.chatId);
       if (activeChat?.projectId) {
         void get().loadProjectContext(activeChat.projectId);
+      }
+
+      if (event.type === 'run_aborted') {
+        manuallyAbortedChats.add(event.chatId);
+        return;
+      }
+
+      const remainingRuns = get().runningRunsByChat[event.chatId] || [];
+      const queuedForChat = get().queuedMessagesByChat[event.chatId] || [];
+      if (
+        remainingRuns.length === 0 &&
+        queuedForChat.length > 0 &&
+        !manuallyAbortedChats.has(event.chatId)
+      ) {
+        const prevTimer = queueFlushTimers.get(event.chatId);
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
+        }
+        const timerId = window.setTimeout(() => {
+          queueFlushTimers.delete(event.chatId);
+          const state = get();
+          if (manuallyAbortedChats.has(event.chatId)) return;
+          if ((state.runningRunsByChat[event.chatId] || []).length > 0) return;
+          if (hasPendingHandoffCard(state.messagesByChat[event.chatId])) return;
+          const nextItem = (state.queuedMessagesByChat[event.chatId] || [])[0];
+          if (!nextItem) return;
+
+          state.removeQueuedMessage(event.chatId, nextItem.id);
+          void api
+            .sendMessage(event.chatId, {
+              content: nextItem.content,
+              mentionedAgentIds: nextItem.mentionedAgentIds,
+              quotedArtifactIds: nextItem.quotedArtifactIds,
+              dispatchMode: nextItem.dispatchMode,
+            })
+            .catch((err) => {
+              get().pushToast(
+                err instanceof Error ? err.message : '排队消息发送失败',
+                'error',
+              );
+            });
+        }, 250);
+        queueFlushTimers.set(event.chatId, timerId);
       }
     }
   },

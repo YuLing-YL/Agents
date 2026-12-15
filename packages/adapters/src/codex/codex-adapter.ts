@@ -86,6 +86,12 @@ export function listCodexCachedModels(homeDir = os.homedir()): ProviderModelOpti
   return DEFAULT_CODEX_MODELS;
 }
 
+export function isCodexStaleSessionError(msg: string): boolean {
+  return /No conversation found|session(?:_id|\s+id)?\s+not\s+found|thread(?:_id|\s+id)?\s+not\s+found|could not find (?:thread|session)|unknown session/i.test(
+    msg,
+  );
+}
+
 export interface ParsedCodexEvent {
   sessionId?: string;
   textDelta?: string;
@@ -157,6 +163,24 @@ export function parseCodexEventLine(line: string): ParsedCodexEvent | null {
         },
       };
     }
+    if (itemType === 'mcp_tool_call') {
+      const server = String(item.server || 'mcp');
+      const tool = String(item.tool || 'tool');
+      const status =
+        item.status === 'failed' || item.error ? 'failed' : 'completed';
+      const output = item.error ?? item.result;
+      return {
+        toolEnd: {
+          type: 'tool_call',
+          toolCallId: id,
+          title: `${server}:${tool}`,
+          kind: 'mcp_tool',
+          status,
+          input: item.arguments,
+          output,
+        },
+      };
+    }
   }
 
   return null;
@@ -174,7 +198,10 @@ function mapTierToSandbox(tier: PermissionTier): string {
   }
 }
 
-export function buildCodexExecArgs(ctx: AdapterRunContext): string[] {
+export function buildCodexExecArgs(
+  ctx: AdapterRunContext,
+  resumeSessionIdOverride?: string | null,
+): string[] {
   const sandbox = mapTierToSandbox(ctx.effectiveTier);
   const promptParts = [
     ctx.agentProfile.systemPrompt?.trim()
@@ -185,8 +212,13 @@ export function buildCodexExecArgs(ctx: AdapterRunContext): string[] {
   ].filter(Boolean);
   const fullPrompt = promptParts.join('\n\n');
 
-  const args: string[] = ctx.externalSessionId
-    ? ['exec', 'resume', ctx.externalSessionId, '--json', '--skip-git-repo-check']
+  const resumeId =
+    resumeSessionIdOverride === undefined
+      ? ctx.externalSessionId
+      : resumeSessionIdOverride;
+
+  const args: string[] = resumeId
+    ? ['exec', 'resume', resumeId, '--json', '--skip-git-repo-check']
     : [
         'exec',
         '--json',
@@ -204,6 +236,8 @@ export function buildCodexExecArgs(ctx: AdapterRunContext): string[] {
   if (effort && effort !== 'default') {
     args.push('-c', `model_reasoning_effort=${effort}`);
   }
+  // Ensure headless codex exec never stalls on interactive approval_policy from user config.toml
+  args.push('-c', 'approval_policy="never"');
   for (const s of ctx.resolvedPlugins.mcpServers) {
     const safeName = s.name.replace(/[^a-zA-Z0-9_]/g, '_');
     if (s.transport === 'http' && s.url) {
@@ -251,18 +285,21 @@ export class CodexCliAdapter implements AgentAdapter {
 
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
     const cliPath = resolveCodexCliPath(ctx.agentProfile.config.cliPath);
-    const args = buildCodexExecArgs(ctx);
 
     const linkedCtrl = new AbortController();
     const onAbort = () => linkedCtrl.abort();
     ctx.signal.addEventListener('abort', onAbort, { once: true });
     this.activeControllers.set(ctx.runId, linkedCtrl);
 
-    let sessionId = ctx.externalSessionId;
-    let finalText = '';
-    let codexErr: string | null = null;
+    const runOnce = async (resumeSessionIdOverride?: string | null) => {
+      const args = buildCodexExecArgs(ctx, resumeSessionIdOverride);
+      let sessionId =
+        resumeSessionIdOverride === undefined
+          ? ctx.externalSessionId
+          : resumeSessionIdOverride;
+      let finalText = '';
+      let codexErr: string | null = null;
 
-    try {
       const res = await runDetachedCliProcess({
         command: cliPath,
         args,
@@ -323,21 +360,44 @@ export class CodexCliAdapter implements AgentAdapter {
         },
       });
 
-      if (res.aborted) {
-        return { externalSessionId: sessionId, finalText, aborted: true };
+      return { res, sessionId, finalText, codexErr };
+    };
+
+    try {
+      let attempt = await runOnce(ctx.externalSessionId);
+
+      if (
+        !attempt.res.aborted &&
+        ctx.externalSessionId &&
+        !attempt.finalText &&
+        (attempt.codexErr || attempt.res.exitCode !== 0) &&
+        isCodexStaleSessionError(attempt.codexErr || attempt.res.stderr || '')
+      ) {
+        attempt = await runOnce(null);
       }
 
-      if (codexErr) {
-        throw new Error(`Codex 执行错误：${codexErr}`);
+      if (attempt.res.aborted) {
+        return {
+          externalSessionId: attempt.sessionId,
+          finalText: attempt.finalText,
+          aborted: true,
+        };
       }
 
-      if (res.exitCode !== 0 && !finalText) {
+      if (attempt.codexErr) {
+        throw new Error(`Codex 执行错误：${attempt.codexErr}`);
+      }
+
+      if (attempt.res.exitCode !== 0 && !attempt.finalText) {
         throw new Error(
-          `Codex CLI 启动或执行失败（exit=${res.exitCode}）：${res.stderr || '请确认已安装 codex 并运行 codex login'}`,
+          `Codex CLI 启动或执行失败（exit=${attempt.res.exitCode}）：${attempt.res.stderr || '请确认已安装 codex 并运行 codex login'}`,
         );
       }
 
-      return { externalSessionId: sessionId, finalText };
+      return {
+        externalSessionId: attempt.sessionId,
+        finalText: attempt.finalText,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/ENOENT/.test(msg)) {

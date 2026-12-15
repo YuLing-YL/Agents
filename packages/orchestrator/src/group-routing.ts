@@ -96,6 +96,47 @@ export function detectSequentialHandoff(
   return false;
 }
 
+const RECIPROCAL_INTENT_RE =
+  /相互|互相|彼此|轮流|来回|交替|循环|乒乓|辩论|互评|对答|接龙|你问我答|出题.{0,8}(?:回答|作答|解答|回复)/i;
+
+const EXPLICIT_ROUND_COUNT_RE =
+  /(?:(来回|互相|相互|彼此)\s*)?(\d+)\s*(?:(轮|回合|次))/;
+
+export function detectReciprocalLoop(
+  text: string,
+  mentions: OrderedMention[],
+): { enabled: boolean; requestedTurns?: number } {
+  if (mentions.length < 2) {
+    return { enabled: false };
+  }
+  if (!RECIPROCAL_INTENT_RE.test(text)) {
+    return { enabled: false };
+  }
+
+  let requestedTurns: number | undefined;
+  const roundMatch = text.match(EXPLICIT_ROUND_COUNT_RE);
+  if (roundMatch) {
+    const rawCount = Number(roundMatch[2]);
+    if (Number.isFinite(rawCount) && rawCount > 0) {
+      const hasPerPairPrefix =
+        Boolean(roundMatch[1]) ||
+        /来回|轮/.test(roundMatch[3] || '');
+      const hasTotalPrefix = /共|总共|一共/.test(
+        text.slice(Math.max(0, (roundMatch.index ?? 0) - 4), roundMatch.index ?? 0),
+      );
+      if (hasTotalPrefix) {
+        requestedTurns = Math.max(mentions.length, rawCount);
+      } else if (hasPerPairPrefix && rawCount <= 10) {
+        requestedTurns = rawCount * mentions.length;
+      } else {
+        requestedTurns = Math.max(mentions.length, rawCount);
+      }
+    }
+  }
+
+  return { enabled: true, requestedTurns };
+}
+
 export function findAutoHandoffTargets(
   replyText: string,
   senderAgentId: string,

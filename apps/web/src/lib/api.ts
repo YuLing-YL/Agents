@@ -4,6 +4,7 @@ import type {
   Artifact,
   ChatMember,
   ChatSummary,
+  CliAuthStatusResponse,
   CreateAgentRequest,
   CreateChatRequest,
   CreatePluginRequest,
@@ -63,6 +64,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<HealthResponse>('/api/health'),
+  getCliAuthStatus: () => request<CliAuthStatusResponse>('/api/auth/status'),
+  refreshCliAuthStatus: (warmupServices = true) =>
+    request<CliAuthStatusResponse>('/api/auth/status/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ warmupServices }),
+    }),
   listProviderModels: (providerType: ProviderType) =>
     request<ProviderModelsResponse>(
       `/api/providers/${providerType}/models`,
@@ -167,6 +174,14 @@ export const api = {
     ),
   deleteChat: (id: string) =>
     request<{ ok: boolean }>(`/api/chats/${id}`, { method: 'DELETE' }),
+  resetChatContext: (chatId: string) =>
+    request<{ ok: boolean; systemMessage: Message }>(
+      `/api/chats/${chatId}/reset-context`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    ),
 
   // Messages & runs
   listMessages: (chatId: string) =>
@@ -196,6 +211,11 @@ export const api = {
     }),
   abortRun: (runId: string) =>
     request<{ ok: boolean }>(`/api/runs/${runId}/abort`, { method: 'POST' }),
+  abortChatRuns: (chatId: string) =>
+    request<{ ok: boolean; count: number }>(`/api/chats/${chatId}/abort`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   abortAll: () =>
     request<{ ok: boolean; count: number }>('/api/runs/abort-all', {
       method: 'POST',

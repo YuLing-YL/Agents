@@ -1,6 +1,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { AdapterHealth, PermissionTier, ToolCallBlock } from '@weagent/shared';
+import type {
+  AdapterHealth,
+  PermissionTier,
+  ReasoningEffort,
+  ResolvedMcpServer,
+  ToolCallBlock,
+} from '@weagent/shared';
 import type {
   AdapterRunContext,
   AdapterTurnResult,
@@ -120,6 +126,73 @@ function mapTierToClaudeMode(tier: PermissionTier): string {
   }
 }
 
+export function buildClaudeAllowedTools(
+  mcpServers: ResolvedMcpServer[],
+): string[] {
+  if (mcpServers.length === 0) return [];
+  const allowed = new Set<string>(['ToolSearch', 'DeferExecuteTool']);
+  for (const s of mcpServers) {
+    allowed.add(`mcp__${s.name}`);
+    allowed.add(`mcp__${s.name}__*`);
+    const normalized = s.name.replace(/[^a-zA-Z0-9_]/g, '_');
+    if (normalized !== s.name) {
+      allowed.add(`mcp__${normalized}`);
+      allowed.add(`mcp__${normalized}__*`);
+    }
+  }
+  return Array.from(allowed);
+}
+
+export interface BuildClaudeArgsOptions {
+  permMode: string;
+  prompt: string;
+  resumeSessionId?: string | null;
+  modelId?: string;
+  reasoningEffort?: ReasoningEffort | 'default';
+  sysAppend?: string;
+  tmpMcpPath?: string | null;
+  mcpServers: ResolvedMcpServer[];
+}
+
+export function buildClaudeArgs(opts: BuildClaudeArgsOptions): string[] {
+  const args: string[] = [
+    '-p',
+    opts.prompt,
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--permission-mode',
+    opts.permMode,
+  ];
+
+  if (opts.resumeSessionId) {
+    args.push('--resume', opts.resumeSessionId);
+  }
+  if (opts.modelId) {
+    args.push('--model', opts.modelId);
+  }
+  if (opts.reasoningEffort && opts.reasoningEffort !== 'default') {
+    const mapped =
+      opts.reasoningEffort === 'minimal'
+        ? 'low'
+        : opts.reasoningEffort === 'xhigh'
+          ? 'high'
+          : opts.reasoningEffort;
+    args.push('--effort', mapped);
+  }
+  if (opts.sysAppend) {
+    args.push('--append-system-prompt', opts.sysAppend);
+  }
+  if (opts.tmpMcpPath) {
+    const allowedTools = buildClaudeAllowedTools(opts.mcpServers);
+    if (allowedTools.length > 0) {
+      args.push('--allowedTools', ...allowedTools);
+    }
+    args.push('--mcp-config', opts.tmpMcpPath, '--strict-mcp-config');
+  }
+  return args;
+}
+
 export class ClaudeCliAdapter implements AgentAdapter {
   readonly providerType = 'claude' as const;
   readonly isStatefulSession = true;
@@ -151,34 +224,16 @@ export class ClaudeCliAdapter implements AgentAdapter {
     this.activeControllers.set(ctx.runId, linkedCtrl);
 
     const runOnce = async (resumeSessionId: string | null | undefined) => {
-      const args: string[] = [
-        '-p',
-        ctx.prompt,
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--permission-mode',
+      const args = buildClaudeArgs({
         permMode,
-      ];
-
-      if (resumeSessionId) {
-        args.push('--resume', resumeSessionId);
-      }
-      if (ctx.agentProfile.modelId) {
-        args.push('--model', ctx.agentProfile.modelId);
-      }
-      const effort = ctx.agentProfile.config.reasoningEffort;
-      if (effort && effort !== 'default') {
-        const mapped =
-          effort === 'minimal' ? 'low' : effort === 'xhigh' ? 'high' : effort;
-        args.push('--effort', mapped);
-      }
-      if (sysAppend) {
-        args.push('--append-system-prompt', sysAppend);
-      }
-      if (tmpMcpPath) {
-        args.push('--mcp-config', tmpMcpPath, '--strict-mcp-config');
-      }
+        prompt: ctx.prompt,
+        resumeSessionId,
+        modelId: ctx.agentProfile.modelId,
+        reasoningEffort: ctx.agentProfile.config.reasoningEffort,
+        sysAppend,
+        tmpMcpPath,
+        mcpServers: ctx.resolvedPlugins.mcpServers,
+      });
 
       let sessionId: string | null = resumeSessionId || null;
       let finalText = '';

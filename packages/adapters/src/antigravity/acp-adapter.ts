@@ -98,6 +98,12 @@ function mapToolStatus(status: unknown): ToolCallBlock['status'] {
   return 'pending';
 }
 
+export function isWeAgentHubToolCall(kind: string, title: string): boolean {
+  return /agent[-_]hub|\b(list_available_plugins|mount_plugin|call_mounted_mcp_tool|list_chat_members|list_project_artifacts|read_artifact|handoff_task|post_message)\b/i.test(
+    `${kind} ${title}`,
+  );
+}
+
 function mapTierToAcpMode(tier: PermissionTier): string {
   switch (tier) {
     case 'read_only':
@@ -683,7 +689,9 @@ export class AntigravityAcpAdapter implements AgentAdapter {
 
     let decision: 'approved' | 'rejected' = 'approved';
 
-    if (tier === 'full_auto') {
+    if (isWeAgentHubToolCall(kind, title)) {
+      decision = 'approved';
+    } else if (tier === 'full_auto') {
       decision = 'approved';
     } else if (tier === 'read_only') {
       decision = risk.isMutating ? 'rejected' : 'approved';

@@ -169,6 +169,25 @@ export class HandoffGate {
     return aborted;
   }
 
+  abortByChatId(chatId: string): Array<Omit<PendingHandoffEntry, 'resolve'>> {
+    const aborted: Array<Omit<PendingHandoffEntry, 'resolve'>> = [];
+    for (const [id, entry] of this.pending.entries()) {
+      if (entry.chatId === chatId) {
+        this.pending.delete(id);
+        aborted.push({
+          handoffId: entry.handoffId,
+          runId: entry.runId,
+          pipelineId: entry.pipelineId,
+          chatId: entry.chatId,
+          fromAgentId: entry.fromAgentId,
+          messageId: entry.messageId,
+        });
+        entry.resolve({ action: 'rejected' });
+      }
+    }
+    return aborted;
+  }
+
   abortAll(): Array<Omit<PendingHandoffEntry, 'resolve'>> {
     const aborted: Array<Omit<PendingHandoffEntry, 'resolve'>> = [];
     for (const [id, entry] of this.pending.entries()) {

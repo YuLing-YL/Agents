@@ -3,6 +3,7 @@ import type {
   ApprovalStatus,
   Artifact,
   ChatSummary,
+  CliAuthStatusItem,
   ExternalHandoffCardBlock,
   ExternalHandoffStatus,
   HandoffCardBlock,
@@ -179,4 +180,10 @@ export type UnifiedEvent =
       chatId: string;
       agentProfileId: string;
       state: MemberActivityState;
+    }
+  | {
+      type: 'cli_auth_updated';
+      checkedAt: number;
+      checking: boolean;
+      items: CliAuthStatusItem[];
     };

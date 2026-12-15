@@ -34,7 +34,7 @@ function ThinkingBlockView({
   const [open, setOpen] = useState(false);
   return (
     <div
-      className="my-1.5 rounded-md border text-xs"
+      className="my-1.5 w-full min-w-0 max-w-full overflow-hidden rounded-md border text-xs"
       style={{
         background: 'var(--bg-subtle)',
         borderColor: 'var(--border-color)',
@@ -47,20 +47,20 @@ function ThinkingBlockView({
         style={{ color: 'var(--text-secondary)' }}
       >
         {open ? (
-          <ChevronDown className="h-3.5 w-3.5" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
         ) : (
-          <ChevronRight className="h-3.5 w-3.5" />
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
         )}
         {isStreaming ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#07c160]" />
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#07c160]" />
         ) : (
-          <Brain className="h-3.5 w-3.5" />
+          <Brain className="h-3.5 w-3.5 shrink-0" />
         )}
         <span>{isStreaming ? '正在思考...' : '思考过程'}</span>
       </button>
       {open && (
         <div
-          className="border-t px-2.5 py-2 whitespace-pre-wrap text-[11px] leading-relaxed"
+          className="border-t px-2.5 py-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[11px] leading-relaxed"
           style={{
             borderColor: 'var(--border-color)',
             color: 'var(--text-secondary)',
@@ -147,7 +147,7 @@ export function MessageBubble({
 
   return (
     <div
-      className={`group flex items-start gap-2.5 my-3 ${
+      className={`group flex w-full min-w-0 items-start gap-2.5 my-3 ${
         isUser ? 'flex-row-reverse' : 'flex-row'
       }`}
     >
@@ -167,7 +167,7 @@ export function MessageBubble({
 
       {/* Content Column */}
       <div
-        className={`flex max-w-[78%] flex-col ${
+        className={`flex min-w-0 max-w-[min(78%,760px)] flex-col ${
           isUser ? 'items-end' : 'items-start'
         }`}
       >
@@ -197,7 +197,7 @@ export function MessageBubble({
 
         {/* Bubble */}
         <div
-          className="relative rounded-xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-xs"
+          className="relative max-w-full min-w-0 overflow-hidden rounded-xl px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-xs"
           style={{
             background: isUser ? 'var(--bubble-user)' : 'var(--bubble-agent)',
             color: isUser
@@ -262,7 +262,10 @@ export function MessageBubble({
             }
             if (block.type === 'text') {
               return (
-                <div key={idx} className="prose prose-sm max-w-none break-words dark:prose-invert [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-neutral-900 [&_pre]:p-3 [&_pre]:text-neutral-100 [&_code]:text-[12px]">
+                <div
+                  key={idx}
+                  className="prose prose-sm min-w-0 max-w-full overflow-hidden break-words [overflow-wrap:anywhere] dark:prose-invert [&_:not(pre)>code]:break-all [&_:not(pre)>code]:whitespace-pre-wrap [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_pre]:rounded-lg [&_pre]:bg-neutral-900 [&_pre]:p-3 [&_pre]:text-neutral-100 [&_code]:text-[12px] [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_a]:break-all"
+                >
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>
                     {block.text}
                   </ReactMarkdown>

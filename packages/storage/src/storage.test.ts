@@ -99,4 +99,59 @@ describe('@weagent/storage', () => {
 
     handle.close();
   });
+
+  it('handles high-frequency prepared statements, WAL pragma, and transaction commit/rollback cleanly', () => {
+    const dir = makeTempDir();
+    process.env.WEAGENT_DATA_DIR = dir;
+    const handle = openDatabase(dir);
+    const secrets = createSecretStore(dir);
+    const repos = createRepositories(handle, secrets);
+
+    expect(handle.sqlite.pragma('journal_mode', { simple: true })).toBe('wal');
+
+    const agent = repos.agents.create({
+      name: '高频测试',
+      providerType: 'antigravity',
+      modelId: 'gemini-4-neon',
+      permissionTier: 'read_only',
+    });
+    const chat = repos.chats.create({
+      type: 'direct',
+      memberAgentIds: [agent.id],
+    });
+
+    for (let i = 0; i < 300; i++) {
+      const m = repos.messages.create({
+        chatId: chat.id,
+        senderType: 'user',
+        blocks: [{ type: 'text', text: `msg_${i}` }],
+        status: 'done',
+      });
+      expect(m.id).toBeTruthy();
+    }
+    expect(repos.messages.listByChat(chat.id)).toHaveLength(300);
+
+    const txCommit = handle.sqlite.transaction(() => {
+      repos.projects.createOrGet({
+        name: 'tx-proj',
+        rootPath: path.join(dir, 'proj-ok'),
+      });
+    });
+    txCommit();
+    expect(repos.projects.list().some((p) => p.name === 'tx-proj')).toBe(true);
+
+    const txRollback = handle.sqlite.transaction(() => {
+      repos.projects.createOrGet({
+        name: 'tx-rollback-proj',
+        rootPath: path.join(dir, 'proj-bad'),
+      });
+      throw new Error('force rollback');
+    });
+    expect(() => txRollback()).toThrow('force rollback');
+    expect(
+      repos.projects.list().some((p) => p.name === 'tx-rollback-proj'),
+    ).toBe(false);
+
+    handle.close();
+  });
 });

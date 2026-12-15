@@ -10,6 +10,7 @@ import type {
   ReasoningEffort,
   ToolCallBlock,
 } from '@weagent/shared';
+import { restartDoubaoBackgroundService } from '../auth-status.js';
 import type {
   AdapterRunContext,
   AdapterTurnResult,
@@ -198,13 +199,28 @@ export function mapTierToDoubaoPermissionMode(tier: PermissionTier): string {
   }
 }
 
-export function buildDoubaoExecArgs(ctx: AdapterRunContext): string[] {
+export const DEFAULT_DOUBAO_FIRST_EVENT_TIMEOUT_MS = 45_000;
+
+export function isDoubaoStaleSessionError(msg: string): boolean {
+  return /No conversation found|session(?:_id|\s+id)?\s+not\s+found|conversation\s+not\s+found|会话不存在|会话无效|invalid session/i.test(
+    msg,
+  );
+}
+
+export function buildDoubaoExecArgs(
+  ctx: AdapterRunContext,
+  resumeSessionIdOverride?: string | null,
+): string[] {
   const args: string[] = [];
   if (ctx.cwd && fs.existsSync(ctx.cwd)) {
     args.push('-C', ctx.cwd);
   }
-  if (ctx.externalSessionId) {
-    args.push('--resume', ctx.externalSessionId);
+  const resumeId =
+    resumeSessionIdOverride === undefined
+      ? ctx.externalSessionId
+      : resumeSessionIdOverride;
+  if (resumeId) {
+    args.push('--resume', resumeId);
   }
   args.push('-p', '-', '--output-format', 'stream-json');
 
@@ -227,6 +243,7 @@ export interface ParsedDoubaoEvent {
   thinkingDelta?: string;
   toolStart?: ToolCallBlock;
   toolEnd?: { toolCallId: string; status: 'completed' | 'failed'; output?: unknown };
+  toolEnds?: Array<{ toolCallId: string; status: 'completed' | 'failed'; output?: unknown }>;
   resultText?: string;
   errorMessage?: string;
 }
@@ -370,15 +387,46 @@ export function parseDoubaoEventLine(line: string): ParsedDoubaoEvent | null {
   }
 
   if (type === 'tool_result') {
-    const id = String(obj.toolCallId || obj.id || '');
+    const id = String(obj.toolCallId || obj.tool_use_id || obj.id || '');
     if (id) {
-      out.toolEnd = {
+      const end = {
         toolCallId: id,
-        status: obj.is_error ? 'failed' : 'completed',
-        output: obj.output ?? obj.result,
+        status: obj.is_error ? ('failed' as const) : ('completed' as const),
+        output: obj.output ?? obj.result ?? obj.content,
       };
+      out.toolEnd = end;
+      out.toolEnds = [end];
     }
     return out;
+  }
+
+  if (type === 'user') {
+    if (obj.message && typeof obj.message === 'object') {
+      const msg = obj.message as { content?: unknown };
+      if (Array.isArray(msg.content)) {
+        const toolEnds: NonNullable<ParsedDoubaoEvent['toolEnds']> = [];
+        for (const item of msg.content) {
+          if (!item || typeof item !== 'object') continue;
+          const c = item as Record<string, unknown>;
+          if (c.type === 'tool_result') {
+            const id = String(c.tool_use_id || c.toolCallId || c.id || '');
+            if (id) {
+              toolEnds.push({
+                toolCallId: id,
+                status: c.is_error ? 'failed' : 'completed',
+                output: c.output ?? c.result ?? c.content,
+              });
+            }
+          }
+        }
+        if (toolEnds.length > 0) {
+          out.toolEnds = toolEnds;
+          out.toolEnd = toolEnds[0];
+          return out;
+        }
+      }
+    }
+    return out.sessionId ? out : { ignore: true };
   }
 
   if (type === 'result') {
@@ -407,11 +455,41 @@ export function parseDoubaoEventLine(line: string): ParsedDoubaoEvent | null {
   return out.sessionId ? out : null;
 }
 
+export function classifyDoubaoFailure(
+  stderr: string,
+): 'network_auth_timeout' | 'not_logged_in' | 'other' {
+  if (/auth_unavailable|无法连接身份验证服务|net_error=-7|ETIMEDOUT/i.test(stderr)) {
+    return 'network_auth_timeout';
+  }
+  if (/未登录|not_logged_in|not logged in|请先登录|doubao login/i.test(stderr)) {
+    return 'not_logged_in';
+  }
+  return 'other';
+}
+
+export interface DoubaoCliAdapterOptions {
+  firstEventTimeoutMs?: number;
+  restartService?: (
+    cliPath: string,
+  ) => Promise<{ running: boolean; restarted: boolean; message: string }>;
+}
+
 export class DoubaoCliAdapter implements AgentAdapter {
   readonly providerType = 'doubao_cli' as const;
   readonly isStatefulSession = true;
 
   private readonly activeControllers = new Map<string, AbortController>();
+  private readonly firstEventTimeoutMs: number;
+  private readonly restartService: (
+    cliPath: string,
+  ) => Promise<{ running: boolean; restarted: boolean; message: string }>;
+
+  constructor(opts: DoubaoCliAdapterOptions = {}) {
+    this.firstEventTimeoutMs =
+      opts.firstEventTimeoutMs ?? DEFAULT_DOUBAO_FIRST_EVENT_TIMEOUT_MS;
+    this.restartService =
+      opts.restartService ?? ((p) => restartDoubaoBackgroundService(p, 10_000));
+  }
 
   async runTurn(ctx: AdapterRunContext): Promise<AdapterTurnResult> {
     const cliPath = resolveDoubaoCliPath(ctx.agentProfile.config.cliPath);
@@ -427,147 +505,240 @@ export class DoubaoCliAdapter implements AgentAdapter {
     ].filter(Boolean);
     const fullPrompt = promptParts.join('\n\n');
 
-    const args = buildDoubaoExecArgs(ctx);
-
     const linkedCtrl = new AbortController();
     const onAbort = () => linkedCtrl.abort();
     ctx.signal.addEventListener('abort', onAbort, { once: true });
     this.activeControllers.set(ctx.runId, linkedCtrl);
 
+    let activeResumeSessionId: string | null | undefined = ctx.externalSessionId;
     let sessionId = ctx.externalSessionId;
     let finalText = '';
     let streamed = false;
-    let errMsg: string | null = null;
 
     try {
-      const res = await runDetachedCliProcess({
-        command: cliPath,
-        args,
-        cwd: ctx.cwd,
-        stdinText: fullPrompt,
-        signal: linkedCtrl.signal,
-        onStdoutLine: (line) => {
-          const parsed = parseDoubaoEventLine(line);
-          if (!parsed) {
-            streamed = true;
-            finalText += (finalText ? '\n' : '') + line;
-            ctx.emit({
-              type: 'text_delta',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              delta: line + '\n',
-            });
-            return;
-          }
-          if (parsed.ignore) return;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const args = buildDoubaoExecArgs(ctx, activeResumeSessionId);
+        let errMsg: string | null = null;
+        let receivedMeaningfulOutput = false;
+        let timedOutWaitingForFirstEvent = false;
 
-          if (parsed.sessionId && parsed.sessionId !== sessionId) {
-            sessionId = parsed.sessionId;
-            ctx.emit({
-              type: 'session_bound',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              externalSessionId: parsed.sessionId,
-            });
-          }
-
-          if (parsed.thinkingDelta) {
-            ctx.emit({
-              type: 'thinking_delta',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              delta: parsed.thinkingDelta,
-            });
-          }
-
-          if (parsed.toolStart) {
-            ctx.emit({
-              type: 'tool_call_start',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              toolCall: parsed.toolStart,
-            });
-          }
-
-          if (parsed.toolEnd) {
-            ctx.emit({
-              type: 'tool_call_end',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              toolCallId: parsed.toolEnd.toolCallId,
-              status: parsed.toolEnd.status,
-              output: parsed.toolEnd.output,
-            });
-          }
-
-          if (parsed.errorMessage) {
-            errMsg = parsed.errorMessage;
-          }
-
-          if (parsed.textDelta) {
-            streamed = true;
-            finalText += parsed.textDelta;
-            ctx.emit({
-              type: 'text_delta',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              delta: parsed.textDelta,
-            });
-          } else if (parsed.assistantText && !streamed) {
-            streamed = true;
-            finalText = parsed.assistantText;
-            ctx.emit({
-              type: 'text_delta',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              delta: parsed.assistantText,
-            });
-          } else if (parsed.resultText && !streamed) {
-            streamed = true;
-            finalText = parsed.resultText;
-            ctx.emit({
-              type: 'text_delta',
-              runId: ctx.runId,
-              chatId: ctx.chatId,
-              agentProfileId: ctx.agentProfile.id,
-              messageId: ctx.messageId,
-              delta: parsed.resultText,
-            });
-          }
-        },
-      });
-
-      if (res.aborted) {
-        return { externalSessionId: sessionId, finalText, aborted: true };
-      }
-      if (errMsg) {
-        throw new Error(`Doubao CLI 执行失败：${errMsg}`);
-      }
-      if (res.exitCode !== 0 && !finalText) {
-        const stderr = res.stderr || '';
-        if (/auth_unavailable|doubao login|未登录/i.test(stderr)) {
-          const authErr = new Error(
-            `Doubao CLI 登录态不可用或网络认证失败：请在终端执行 "doubao login" 后重试。（${stderr.slice(0, 200)}）`,
-          ) as Error & { authRequired?: boolean };
-          authErr.authRequired = true;
-          throw authErr;
+        const attemptCtrl = new AbortController();
+        const bridgeAbort = () => attemptCtrl.abort();
+        if (linkedCtrl.signal.aborted) {
+          attemptCtrl.abort();
+        } else {
+          linkedCtrl.signal.addEventListener('abort', bridgeAbort, { once: true });
         }
-        throw new Error(
-          `Doubao CLI 执行失败（exit=${res.exitCode}）：${stderr || '请确认已完成 doubao login'}`,
-        );
+
+        let firstEventTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearWatchdog = () => {
+          if (firstEventTimer !== null) {
+            clearTimeout(firstEventTimer);
+            firstEventTimer = null;
+          }
+        };
+        const markProgress = () => {
+          if (!receivedMeaningfulOutput) {
+            receivedMeaningfulOutput = true;
+            clearWatchdog();
+          }
+        };
+
+        if (this.firstEventTimeoutMs > 0) {
+          firstEventTimer = setTimeout(() => {
+            if (!receivedMeaningfulOutput && !linkedCtrl.signal.aborted) {
+              timedOutWaitingForFirstEvent = true;
+              attemptCtrl.abort();
+            }
+          }, this.firstEventTimeoutMs);
+          firstEventTimer.unref?.();
+        }
+
+        let res: { exitCode: number | null; stderr: string; aborted: boolean };
+        try {
+          res = await runDetachedCliProcess({
+            command: cliPath,
+            args,
+            cwd: ctx.cwd,
+            stdinText: fullPrompt,
+            signal: attemptCtrl.signal,
+            onStdoutLine: (line) => {
+              const parsed = parseDoubaoEventLine(line);
+              if (!parsed) {
+                markProgress();
+                streamed = true;
+                finalText += (finalText ? '\n' : '') + line;
+                ctx.emit({
+                  type: 'text_delta',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  delta: line + '\n',
+                });
+                return;
+              }
+              if (parsed.ignore) return;
+
+              if (parsed.sessionId && parsed.sessionId !== sessionId) {
+                sessionId = parsed.sessionId;
+                ctx.emit({
+                  type: 'session_bound',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  externalSessionId: parsed.sessionId,
+                });
+              }
+
+              if (parsed.thinkingDelta) {
+                markProgress();
+                ctx.emit({
+                  type: 'thinking_delta',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  delta: parsed.thinkingDelta,
+                });
+              }
+
+              if (parsed.toolStart) {
+                markProgress();
+                ctx.emit({
+                  type: 'tool_call_start',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  toolCall: parsed.toolStart,
+                });
+              }
+
+              const toolEnds =
+                parsed.toolEnds ?? (parsed.toolEnd ? [parsed.toolEnd] : []);
+              for (const te of toolEnds) {
+                markProgress();
+                ctx.emit({
+                  type: 'tool_call_end',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  toolCallId: te.toolCallId,
+                  status: te.status,
+                  output: te.output,
+                });
+              }
+
+              if (parsed.errorMessage) {
+                markProgress();
+                errMsg = parsed.errorMessage;
+              }
+
+              if (parsed.textDelta) {
+                markProgress();
+                streamed = true;
+                finalText += parsed.textDelta;
+                ctx.emit({
+                  type: 'text_delta',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  delta: parsed.textDelta,
+                });
+              } else if (parsed.assistantText && !streamed) {
+                markProgress();
+                streamed = true;
+                finalText = parsed.assistantText;
+                ctx.emit({
+                  type: 'text_delta',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  delta: parsed.assistantText,
+                });
+              } else if (parsed.resultText && !streamed) {
+                markProgress();
+                streamed = true;
+                finalText = parsed.resultText;
+                ctx.emit({
+                  type: 'text_delta',
+                  runId: ctx.runId,
+                  chatId: ctx.chatId,
+                  agentProfileId: ctx.agentProfile.id,
+                  messageId: ctx.messageId,
+                  delta: parsed.resultText,
+                });
+              }
+            },
+          });
+        } finally {
+          clearWatchdog();
+          linkedCtrl.signal.removeEventListener('abort', bridgeAbort);
+        }
+
+        if (linkedCtrl.signal.aborted) {
+          return { externalSessionId: sessionId, finalText, aborted: true };
+        }
+
+        if (timedOutWaitingForFirstEvent) {
+          if (attempt === 0) {
+            await this.restartService(cliPath);
+            continue;
+          }
+          throw new Error(
+            'Doubao CLI 长时间无响应（已自动重启后台服务重试仍超时）。请检查网络/代理连接，或点击顶部「清空上下文」/在终端执行 "doubao --service-stop && doubao --service-start" 后重试。',
+          );
+        }
+
+        const failureText = errMsg || res.stderr || '';
+        if (
+          attempt === 0 &&
+          activeResumeSessionId &&
+          !receivedMeaningfulOutput &&
+          (errMsg || (res.exitCode !== 0 && !finalText)) &&
+          isDoubaoStaleSessionError(failureText)
+        ) {
+          activeResumeSessionId = null;
+          sessionId = null;
+          continue;
+        }
+
+        if (errMsg) {
+          throw new Error(`Doubao CLI 执行失败：${errMsg}`);
+        }
+
+        if (res.exitCode !== 0 && !finalText) {
+          const stderr = res.stderr || '';
+          const kind = classifyDoubaoFailure(stderr);
+          if (
+            attempt === 0 &&
+            kind === 'network_auth_timeout' &&
+            !linkedCtrl.signal.aborted
+          ) {
+            await this.restartService(cliPath);
+            continue;
+          }
+          if (kind === 'network_auth_timeout') {
+            throw new Error(
+              `连接豆包身份验证服务超时（本机登录态仍已保存，无需重复扫码）。请检查网络或将 *.doubao.com 加入代理直连后重试。（${stderr.slice(0, 200)}）`,
+            );
+          }
+          if (kind === 'not_logged_in') {
+            const authErr = new Error(
+              `Doubao CLI 尚未登录或会话已失效：请在终端执行 "doubao login" 后重试。（${stderr.slice(0, 200)}）`,
+            ) as Error & { authRequired?: boolean };
+            authErr.authRequired = true;
+            throw authErr;
+          }
+          throw new Error(
+            `Doubao CLI 执行失败（exit=${res.exitCode}）：${stderr || '请确认已完成 doubao login'}`,
+          );
+        }
+        return { externalSessionId: sessionId, finalText };
       }
       return { externalSessionId: sessionId, finalText };
     } catch (err) {

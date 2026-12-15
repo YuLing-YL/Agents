@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import {
   FolderKanban,
+  KeyRound,
   MessageSquare,
   Moon,
   OctagonX,
@@ -9,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAppStore, type NavTab } from '../../stores/useAppStore';
+import { AuthStatusPopover } from './AuthStatusPopover';
 
 export function NavRail() {
   const {
@@ -19,8 +22,22 @@ export function NavRail() {
     theme,
     toggleTheme,
     runningRunsByChat,
+    cliAuthStatuses,
+    cliAuthChecking,
     pushToast,
   } = useAppStore();
+  const [authPopoverOpen, setAuthPopoverOpen] = useState(false);
+
+  const installedAuthItems = cliAuthStatuses.filter((i) => i.installed);
+  const authIssueCount = installedAuthItems.filter(
+    (i) => i.state === 'logged_out' || i.state === 'network_error',
+  ).length;
+  const hasNetworkAuthWarn = installedAuthItems.some(
+    (i) => i.state === 'network_error',
+  );
+  const hasLoggedOutWarn = installedAuthItems.some(
+    (i) => i.state === 'logged_out',
+  );
 
   const totalUnread = chats.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
   const totalRunning = Object.values(runningRunsByChat).reduce(
@@ -120,6 +137,39 @@ export function NavRail() {
           )}
         </button>
 
+        <button
+          type="button"
+          onClick={() => setAuthPopoverOpen((v) => !v)}
+          className="relative flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-white/10 hover:text-white cursor-pointer"
+          title={
+            cliAuthChecking
+              ? '正在拉取本机 CLI 登录状态...'
+              : authIssueCount > 0
+                ? `${authIssueCount} 个 CLI 登录状态需要关注（点击查看）`
+                : '本机 CLI 登录状态正常（点击查看）'
+          }
+        >
+          <KeyRound
+            className={`h-4 w-4 ${cliAuthChecking ? 'animate-pulse text-[#07c160]' : ''}`}
+          />
+          {authIssueCount > 0 ? (
+            <span
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-semibold text-white"
+              style={{
+                background: hasLoggedOutWarn
+                  ? '#fa5151'
+                  : hasNetworkAuthWarn
+                    ? '#d97706'
+                    : '#737373',
+              }}
+            >
+              {authIssueCount}
+            </span>
+          ) : installedAuthItems.length > 0 ? (
+            <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[#07c160]" />
+          ) : null}
+        </button>
+
         <div
           className="flex flex-col items-center gap-1"
           title={
@@ -138,6 +188,11 @@ export function NavRail() {
           </span>
         </div>
       </div>
+
+      <AuthStatusPopover
+        open={authPopoverOpen}
+        onClose={() => setAuthPopoverOpen(false)}
+      />
     </aside>
   );
 }

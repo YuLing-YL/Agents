@@ -81,6 +81,19 @@ export async function registerChatRoutes(
   );
 
   app.post<{ Params: { id: string } }>(
+    '/api/chats/:id/reset-context',
+    async (req, reply) => {
+      try {
+        return await ctx.orchestrator.resetChatContext(req.params.id);
+      } catch (err) {
+        return reply
+          .code(404)
+          .send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
     '/api/chats/:id/members',
     async (req, reply) => {
       const chat = ctx.repos.chats.getSummaryById(req.params.id);
